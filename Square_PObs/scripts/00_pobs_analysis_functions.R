@@ -1,6 +1,6 @@
 # Functions for PObs analysis #
 # Author: Sarah Mueller
-# Last updated: Nov 12, 2026
+# Last updated: Dec 2, 2026
 
 # Functions:
 # 1) get_species_data returns a subset of data for one species for the analysis
@@ -184,22 +184,6 @@ predict_20h <- function(species_name){
   # define set of covariate values for predictions
   covariate_values <- list(log_effort_rounded = log(20))
   
-  # significant pairwise Atlas period contrasts (stays NULL if no period term)
-  pair_contrasts <- NULL
-  
-  # function to tidy contrasts by:
-  #   keeping significant ones
-  #   splitting "Atlas 1 - Atlas 2" into two columns
-  tidy_contrasts <- function(x){
-    x %>%
-      as_tibble() %>%
-      filter(p.value < 0.05) %>%
-      mutate(significance = "*") %>%
-      separate(contrast, into = c("period1", "period2"), sep = " [-]") %>%
-      mutate(period1 = str_trim(period1),
-             period2 = str_trim(period2))
-  }
-  
   # function to add plotting group (BCR-level vs. range-wide) and order BCRs
   format_bcr <- function(x){
     x %>%
@@ -240,12 +224,6 @@ predict_20h <- function(species_name){
              conf.high = asymp.UCL) %>%
       # join sample size by atlas period
       left_join(species_n, by = c("atlas_period.f"))
-    
-    # get pairwise comparisons of Atlas periods in the single BCR
-    pair_contrasts <- emmeans(species_mod, pairwise ~ atlas_period.f,
-                              at = covariate_values)$contrasts %>%
-      tidy_contrasts() %>%
-      mutate(bcr.f = as.character(species_predictions$bcr.f[1]))
   
     # Species present in multiple BCRs and only one Atlas period: 
     # (only Lark Bunting, and uncertainty very high)
@@ -334,102 +312,15 @@ predict_20h <- function(species_name){
 
     species_predictions <- bind_rows(species_predictions, overall_predictions)
     
-    # BCR-level pairwise comparisons between Atlas periods 
-    pair_bcr_contrasts <- emmeans(species_mod, 
-                                  pairwise ~ atlas_period.f | bcr.f,
-                                  at = covariate_values)$contrasts %>%
-      as_tibble() %>%
-      mutate(bcr.f = as.character(bcr.f))
-    
-    # Range-wide pairwise comparisons between Atlas periods (area-weighted)
-    pair_range_contrasts <- summary(pairs(emm_complete, adjust = "tukey")) %>%
-      as_tibble() %>%
-      mutate(bcr.f = "Range-wide")
-    
-    # bind together and format
-    pair_contrasts <- bind_rows(pair_bcr_contrasts, pair_range_contrasts) %>%
-      tidy_contrasts()
-    
   }
   
   # add grouping variable for plotting (bcr-level vs. range-wide)
   species_predictions <- format_bcr(species_predictions)
-  if(!is.null(pair_contrasts)) pair_contrasts <- format_bcr(pair_contrasts)
   
   # dodge constant
   dodge <- 0.7
   
-  ##### Bracket geometry -------
-  
-  # offset of each Atlas period within a dodged group
-  lev <- levels(factor(species_predictions$atlas_period.f))
-  n_lev <- length(lev)
-  offsets <- setNames((seq_len(n_lev) - (n_lev + 1) / 2) * (dodge / n_lev), lev)
-    
-  # position of each BCR within its own facet panel
-  bcr_lookup <- species_predictions %>%
-    distinct(grouping, bcr.f) %>%
-    arrange(grouping, bcr.f) %>%
-    group_by(grouping) %>%
-    mutate(x_num = row_number()) %>%
-    ungroup()
-    
-  # top of the tallest error bar in any BCR
-  y_range <- max(species_predictions$conf.high, na.rm = T)
-  
-  
-  char_w <- 0.015 # width of one character as a fraction of the panel (tune)
-  step <- 0.04 # spacing between stacked brackets as fraction of panel
-  tick_frac <- 0.015 # bracket tick length as fraction of panel
-  
-  # largest number of stacked brackets in any BCR
-  n_max <- if(is.null(pair_contrasts) || nrow(pair_contrasts) == 0) {
-    0
-  } else if(nrow(pair_contrasts) == 0){
-    0
-  } else {
-    max(count(pair_contrasts, grouping, bcr.f)$n, na.rm = T)
-  }
-  max_chr <- max(nchar(paste0("n = ", species_predictions$n_total_obs)), na.rm = T)
-    
-  # fraction of the axis reserved for label + gap + stacked brackets + margin
-  reserve <- 0.02 + char_w * max_chr + 0.03 + step * n_max + 0.03
-  # final axis length in data units
-  L <- y_range / (1 - reserve)
-    
-  # height at which each BCR's "n" labels end
-  ymax_by_bcr <- species_predictions %>%
-    mutate(label_end = conf.high +
-             L * (0.02 + char_w * nchar(paste0("n = ", n_total_obs)))) %>%
-    group_by(bcr.f, grouping) %>%
-    summarize(ymax = max(label_end, na.rm = T), 
-              .groups = "drop")
-    
-  # Only add brackets if atlas period is in the model:
-  if(has_period){
-    
-    # add variables to give parameters of brackets
-    brackets <- pair_contrasts %>%
-      left_join(bcr_lookup, by = c("bcr.f", "grouping")) %>%
-      left_join(ymax_by_bcr, by = c("bcr.f", "grouping")) %>%
-      group_by(bcr.f, grouping) %>%
-      mutate(k = row_number()) %>%
-      ungroup() %>%
-      mutate(x1 = x_num + offsets[period1],
-             x2 = x_num + offsets[period2],
-             y = ymax + L * (0.03 + step * (k - 1)),
-             tick = tick_frac * L)
-    
-  } 
-  
   # Plot ------
-  
-  # y axis is fixed to L when brackets are drawn, otherwise just leave room for labels
-  y_scale <- if(has_period){
-    scale_y_continuous(limits = c(0, L), expand = expansion(mult = c(0, 0.02)))
-  } else {
-    scale_y_continuous(expand = expansion(mult = c(0, 0.17)))
-  }
   
   species_plot <- ggplot(species_predictions, aes(bcr.f, predicted, 
                                                    color = atlas_period.f,
@@ -452,7 +343,7 @@ predict_20h <- function(species_name){
     cowplot::theme_cowplot() +
     scale_color_manual(values = atlas_colors,
                        aesthetics = c("color", "fill")) +
-    y_scale +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.17))) +
     labs(y = "Square-level probability of observation",
          x = "BCR",
          color = "",
@@ -466,36 +357,6 @@ predict_20h <- function(species_name){
                space = "free_y") +
     theme(strip.text = element_blank(),
           strip.background = element_blank())
-  
-  
-  ##### Add brackets to plot --------
-  
-  # add brackets only if atlas period is in the model
-  if(has_period) {
-    
-    # gap between bracket line and the asterisks
-    asterisk_nudge <- 0.008*L
-    
-    species_plot <- species_plot +
-      # add bracket line
-      geom_segment(data = brackets, aes(x = x1, xend = x2, y = y, yend = y),
-                   inherit.aes = FALSE) +
-      # add ticks at each end of the bracket
-      geom_segment(data = brackets, aes(x = x1, xend = x1, y = y, yend = y - tick),
-                   inherit.aes = FALSE) +
-      geom_segment(data = brackets, aes(x = x2, xend = x2, y = y, yend = y - tick),
-                   inherit.aes = FALSE) +
-      # add significance label
-      geom_text(data = brackets,
-                aes(x = (x1 + x2) / 2, 
-                    y = y + asterisk_nudge, 
-                    label = significance),
-                inherit.aes = FALSE,
-                angle = 0,
-                hjust = 0, 
-                vjust = 0.75,
-                size = 5)
-  }
   
   return(list(species_predictions, species_plot, species_mod))
   

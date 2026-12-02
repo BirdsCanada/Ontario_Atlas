@@ -45,10 +45,10 @@ names(atlas_colors) <- c("Atlas 1", "Atlas 2", "Atlas 3")
 species_list <- read_csv(paste0(data_path, "atlas3_specieslist.csv"))
 
 # Load the Atlas data prepped in the previous scripts
-all_data_model_sub <- readRDS(paste0("output/final_PObs_dataset/final_PObs_dataset_", data_date, ".rds"))
+all_data_model_sub <- readRDS(paste0(output_path, "final_PObs_dataset/final_PObs_dataset.rds"))
 
 # Load Atlas square shapefile
-atlas_squares <- read_sf("output/atlas_squares_complete_with_BCR/atlas_squares_with_bcr.shp")
+atlas_squares <- read_sf(paste0(data_path, "atlas_squares_complete_with_BCR/atlas_squares_with_bcr.shp"))
 
 # Get number of squares in each BCR to use as area weights ---------
 

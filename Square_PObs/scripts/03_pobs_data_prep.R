@@ -1,13 +1,12 @@
 # Prep data for three-Atlas PObs analysis #
 # Author: Sarah Mueller
-# Last updated: Nov 20, 2026
+# Last updated: Dec 2, 2026
 
-# IF NOT USING THE PROVIDED ATLAS DATASETS: run scripts 1 and 2 first
-# Otherwise, start here
+# Run scripts 01 and 02 first
 
 # Output dataframes have one row per atlasser x square x year x species, with:
 #   binary detected variable,
-#   effort, habitat PCs, BCR
+#   effort, habitat covariates, BCR
 # 1) all_model_data has the complete dataset
 # 2) all_model_data_sub has data from BCRs where a species does not breed removed
 
@@ -47,6 +46,21 @@ n_pcs <- 4
 # Warn if the kept PCs explain less variance than this threshold
 min_var <- 0.80
 
+# pattern to match ARU recordings in Remarks field
+aru_pat <- paste0(
+  "(",
+  paste(c(
+    "\\baru\\b",
+    "aru_",
+    "song\\s*meter", "songmeter",
+    "wildlife\\s*acoustics",
+    "audiomoth",
+    "autonomous\\s*(record(ing)?|recorder)",
+    "\\bwav\\b", "\\bmp3\\b"
+  ), collapse = "|"),
+  ")"
+)
+
 # Share of highest effort ratios dropped for conversion factor
 ratio_trim <- 0.1
 
@@ -65,7 +79,7 @@ atlas_squares <- read_sf(paste0(data_path, "atlas_squares_complete_with_BCR/atla
 species_list <- read_csv(paste0(data_path, "atlas3_specieslist.csv"))
 
 # Special survey species list
-ss_species <- read_csv(paste0(data_path, "special_survey_species.csv"))
+ss_species <- read_csv(paste0(data_path, "special_survey_species_Dec_2026.csv"))
 
 # read in safe dates spreadsheet and process
 safe_dates <- read_csv(paste0(data_path, "OnAtlasSafeDates_update_2026-11-18.csv")) %>%
@@ -105,21 +119,13 @@ atlas3_complete <- readRDS(file.path(download_dir, "atlas3_complete.rds"))
 
 # Define sets of target species for each survey type ----------
 
-# General and point counts - all species
+# General atlassing, point counts, marshbirds - all species
 all_species <- species_list %>%
   rename(scientific_name = ScientificName) %>%
   pull(scientific_name)
-# Owl species
-all_owls <- ss_species %>%
-  filter(species_type == "owl") %>%
-  pull(scientific_name)
-# Nightjar species
-all_nightjars <- ss_species %>%
-  filter(species_type == "nightjar") %>%
-  pull(scientific_name)
-# Marsh bird species
-all_marshbirds <- ss_species %>%
-  filter(species_type == "marshbird") %>%
+# Nocturnal species (owls, nightjars, AMWO, RUGR, WISN)
+all_nocturnal <- ss_species %>%
+  filter(species_type == "nocturnal") %>%
   pull(scientific_name)
 
 # Prep Atlas 1 and 2 data --------------------
@@ -275,9 +281,11 @@ atlas3_summ <- atlas3_tmp1 %>%
   # Simplify protocol codes and collect all survey within an atlasser-square-year record
   # all surveys for an atlasser-square-year are special if none are "NORAC" or "Point Count 6 Interval"
   mutate(simple_protocol_code = case_when(
-           grepl("OWL|LEOW", protocol_code) ~ "Owls",
-           grepl("NORAC|Point Count|CWS", protocol_code) ~ "General",
-           T ~ protocol_code),
+           protocol_id %in% c(132:135, 161) ~ "Nocturnal", # owls, nightjars
+           protocol_id %in% c(95, 143, 147) ~ "General", # general, point counts, Marshbirds
+           protocol_id %in% c(141) ~ "Northern Hawk Owl",
+           grepl("CWS", protocol_code) ~ "General",
+           TRUE ~ NA),
          all_protocols = paste(sort(unique(simple_protocol_code)), collapse = "; "),
          all_special = !grepl("General", all_protocols)) %>%
   ungroup() %>%
@@ -382,24 +390,32 @@ hours_lookup <- all_data_unique %>%
 # Fill in non-detections of appropriate species for each combo of survey types 
 # all species
 
+# Owl (except Northern Hawk Owl) and nightjar surveys are complete for all nocturnal species
+# NHOW survey is complete for only NHOW
+# Marsh Bird surveys, general atlassing, and point counts are complete for all species
+
 # function to complete records with appropriate species based on target groups
 complete_records <- function(df = df,
-                            groups = c("Owl", "Nightjars", "Marsh Birds", "General")){
+                            groups = c("Northern Hawk Owl", "Owl", "Nightjars", "Marsh Birds", "General")){
   
   # search term and target species list
   terms <- character(0)
   target_species <- character(0)
+  if("Northern Hawk Owl" %in% groups) {
+    terms <- c(terms, "OWLS", "LEOW")
+    target_species <- c(target_species, only_NHOW)
+  }
   if("Owl" %in% groups) {
     terms <- c(terms, "OWLS", "LEOW")
-    target_species <- c(target_species, all_owls)
+    target_species <- c(target_species, all_nocturnal)
     }
   if("Nightjars" %in% groups) {
     terms <- c(terms, "Nightjars")
-    target_species <- c(target_species, all_nightjars)
+    target_species <- c(target_species, all_nocturnal)
     }
   if("Marsh Birds" %in% groups) {
     terms <- c(terms, "Marsh")
-    target_species <- c(target_species, all_marshbirds)
+    target_species <- c(target_species, all_species)
   }
   if("General" %in% groups) {
     terms <- c(terms, "General")
@@ -462,7 +478,7 @@ stopifnot(nrow(all_data_complete) == nrow(distinct(all_data_complete,
 
 ##### Add an Atlas period variable ----------------
 
-all_data_tmp1 <- all_data_complete %>%
+all_data_tmp <- all_data_complete %>%
   # keep only rows within the Atlas data collection periods
   filter(survey_year %in% c(1981:1985, 2001:2005, 2021:2025)) %>%
   # add an "atlas period" variable
@@ -471,118 +487,55 @@ all_data_tmp1 <- all_data_complete %>%
                                   survey_year %in% c(2021:2025) ~ "Atlas 3",
                                   T ~ NA_character_)) 
 
-##### Join habitat covariates and BCR by square and atlas period ----------
+# Add habitat covariates and BCRs ----------
 
 atlas_squares_df <- st_drop_geometry(atlas_squares)
 # a square must appear once, otherwise the join duplicates rows
 stopifnot(!anyDuplicated(atlas_squares_df$utm_square))
 
-# join habitat covariates and BCR
-all_data_tmp2 <- all_data_tmp1 %>%
-  left_join(prop_wide, 
-            by = c("utm_square" = "square_id",
-                   "atlas_period" = "atlas_period")) %>%
-  left_join(atlas_squares_df,
-            by = c("utm_square"))
-
-# check new BCR variable
-table(all_data_tmp2$bcr_name, useNA = "ifany")
-
-# check habitat variables
-summary(all_data_tmp2$prop_water)
-table(is.na(all_data_tmp2$prop_water))
-
-##### Prep dataframe for modelling and PCA --------------------
-
-# For Atlas-3, total hours is the yearly (uncorrected) total duration
-
-# Filtering and processing steps
-# 1) Drop NAs in modelling variables
-# 2) Drop records with total hours = 0
-# 3) Drop species with few detections across all BCRs and years
-all_data_forPCA <- all_data_tmp2 %>%
-  # drop NAs in variables used in modeling
-  drop_na(detected, scientific_name, utm_square, collector_number,
-          total_hours, survey_year, bcr_name, atlas_period, starts_with("prop_")) %>%
-  # drop zero-effort records
-  filter(!total_hours == 0) %>%
-  # drop species with few detections across all BCRs and years
-  group_by(scientific_name) %>%
-  mutate(n_total_detections = sum(detected)) %>%
-  ungroup() %>%
-  filter(n_total_detections >= min_detections)
+# join BCRs to habitat covariate dataframe by square ID
+prop_wide_bcr <- prop_wide %>%
+  rename(utm_square = square_id) %>%
+  left_join(atlas_squares_df, by = "utm_square")
+# output has one row per square x atlas period
   
-# Run PCA on habitat variables ---------------
+##### Do ILR transformation of habitat variables ---------------
 
-# PCA on raw proportions is problematic (bounded 0-1, skewed, parts sum to 1 so
-# the covariance matrix is singular). Fix: log-ratio (ILR) transform first.
-# ILR can't handle 0s, so add 0.5/n to every proportion (n = pixels in that
+# Modelling raw proportions is problematic (bounded 0-1, skewed, parts sum to 1). 
+# Fix: log-ratio (ILR) transform habitat covariates.
+
+# 1) Extract just the proportion columns
+# 2) ILR can't handle 0s, so add 0.5/n to every proportion (n = pixels in that
 # square-period), e.g. 0 of 900 pixels becomes half a pixel out of 900.
 # a zero out of a small n gets a larger nudge than a zero out of a large n
-
-# get a dataframe with only one row per square per atlas period
-square_period_data <- all_data_forPCA %>%
-  distinct(utm_square, atlas_period, .keep_all = T)
-
-habitat_mat <- square_period_data %>%
+habitat_mat <- prop_wide_bcr %>%
   mutate(across(starts_with("prop_"), ~ .x + 0.5/year_total_area)) %>%
   dplyr::select(starts_with("prop_")) %>%
   as.data.frame()
-# habitat_mat has just the proportion columns with 0s replaced
 
 # ILR transformation
 habitat_acomp <- compositions::acomp(habitat_mat) # tells R this is compositional data
-habitat_ilr <- compositions::ilr(habitat_acomp)
+habitat_ilr <- compositions::ilr(habitat_acomp) # does ILR transformation
 
-# PCA
-pca_habitat <- prcomp(habitat_ilr, center = T, scale. = F)
+# output columns are balances (V1, V2...), and there is one less than the input number of habitat variables
+# each column is a log-ratio contrasting one group of parts against another, scaled so the coordinates are orthonormal
 
-# variance explained per axis
-summary(pca_habitat)
-screeplot(pca_habitat, type = "lines")
-pca_habitat$rotation # loadings 
+# Bind ILR-transformed variables to square-period dataframe
+habitat_ilr_df <- as.data.frame(unclass(habitat_ilr)) %>%
+  rename(ilr1 = "V1", ilr2 = "V2", ilr3 = "V3", ilr4 = "V4")
+prop_ilr <- prop_wide_bcr %>%
+  bind_cols(habitat_ilr_df) %>%
+  select(utm_square, atlas_period, bcr_number, starts_with("ilr"))
 
-# decide how many PCs to keep
-# cumulative variance threshold (e.g., 80-90%)
-pca_var      <- pca_habitat$sdev^2
-pca_prop_var <- pca_var / sum(pca_var)
-pca_cum_var  <- cumsum(pca_prop_var)
-pca_prop_var
-pca_cum_var  # first 4 PCs explained ~81% when last checked
+##### Get the mean of each habitat covariate within each BCR and atlas period -----
 
-if (pca_cum_var[n_pcs] < min_var) {
-  warning("First ", n_pcs, " PCs explain only ",
-          round(100 * pca_cum_var[n_pcs]), "% of habitat variance.")
-}
+mean_ilr <- prop_ilr %>%
+  group_by(atlas_period, bcr_number) %>%
+  summarize(across(c(ilr1:ilr4), mean), .groups = "drop")
 
-# extract PC scores as new predictors
-pc_scores <- pca_habitat$x[, seq_len(n_pcs)] %>%
-  as.data.frame() %>%
-  setNames(paste0("pc", seq_len(n_pcs))) %>%
-  bind_cols(select(square_period_data, utm_square, atlas_period))
+# Prep dataframe for modelling --------------------
 
-# Join the PC scores to the detection data -----------------
-
-# join PC scores to detection data by UTM square and atlas period
-all_data_model <- all_data_forPCA %>%
-  left_join(pc_scores, by = c("utm_square", "atlas_period"))
-
-# Calculate conversion factor for Atlas-3 effort times -----------
-
-# pattern to match ARU recordings in Remarks field
-aru_pat <- paste0(
-  "(",
-  paste(c(
-    "\\baru\\b",
-    "aru_",
-    "song\\s*meter", "songmeter",
-    "wildlife\\s*acoustics",
-    "audiomoth",
-    "autonomous\\s*(record(ing)?|recorder)",
-    "\\bwav\\b", "\\bmp3\\b"
-  ), collapse = "|"),
-  ")"
-)
+##### First calculate conversion factor for Atlas-3 effort times -----------
 
 # ratio of time in square (end - start time) to summed effort, per atlasser-square-day 
 ratios <- daily_times %>%
@@ -601,10 +554,36 @@ ratios <- daily_times %>%
 ratio_cutoff <- quantile(ratios$ratio, 1 - ratio_trim, na.rm = TRUE)
 final_ratios <- filter(ratios, ratio <= ratio_cutoff)
 
-summary(final_ratios$ratio) 
-ggplot(final_ratios, aes(ratio)) +
-  geom_histogram()
+# get conversion factor = mean of ratios
 conversion_factor <- mean(final_ratios$ratio)
+
+# Filtering and processing steps
+# 1) Join habitat covariates by square and Atlas period
+# 2) Drop NAs in modelling variables
+# 3) Drop records with total hours = 0
+# 4) Drop species with few detections across all BCRs and years
+# 5) Round Atlas-2 and Atlas-3 effort (if total hours < 1, round up to one, otherwise round to nearest whole number)
+# 6) Convert Atlas-3 effort
+# 7) Log-transform effort
+all_data_model <- all_data_tmp %>%
+  left_join(prop_ilr, by = c("utm_square", "atlas_period")) %>%
+  drop_na(detected, scientific_name, utm_square, collector_number,
+          total_hours, survey_year, bcr_number, atlas_period, starts_with("ilr")) %>%
+  filter(!total_hours == 0) %>%
+  group_by(scientific_name) %>%
+  mutate(n_total_detections = sum(detected)) %>%
+  ungroup() %>%
+  filter(n_total_detections >= min_detections) %>%
+  # correct Atlas-3 hours
+  mutate(total_hours_corrected = if_else(atlas_period == "Atlas 3",
+                                         total_hours * conversion_factor,
+                                         total_hours),
+         # then round
+         total_hours_rounded = if_else(total_hours_corrected < 1,
+                                       1,
+                                       round(total_hours_corrected, 0)),
+         # then take log
+         log_effort_rounded = log(total_hours_rounded))
 
 # Filter out regions where species don't breed ---------
 
@@ -615,7 +594,7 @@ conversion_factor <- mean(final_ratios$ratio)
 safe_dates %>%
   distinct(english_name, ScientificName) %>%
   filter(is.na(ScientificName))
-# all fine, not species to be analyzed
+# none should be species to be analyzed
 
 # A species breeds in a region if its minimum level there is < 3
 species_breeding_by_region <- safe_dates %>%
@@ -636,7 +615,7 @@ species_breeding_by_region <- safe_dates %>%
     T ~ BCR
   ))
   
-# add biological regions to Atlas data, then join breeding info
+# Join breeding-in-region info
 all_data_model <- all_data_model %>%
   # join breeding regions by BCR and species
   left_join(species_breeding_by_region, by = c("bcr_number", "scientific_name"))
@@ -644,31 +623,19 @@ all_data_model <- all_data_model %>%
 # View species-BCR combinations with no breeding info (to be dropped)
 to_drop <- all_data_model %>%
   filter(!breeds_in_region | is.na(breeds_in_region)) %>%
-  distinct(scientific_name, bcr_number) 
+  distinct(common_name, scientific_name, bcr_number) 
 print(to_drop, n = 100)
 
 # Drop rows in regions where species doesn't breed
-all_data_model_breeding <- all_data_model %>%
+all_data_model_sub <- all_data_model %>%
   filter(breeds_in_region)
-
-# Round Atlas-2 and 3 effort and log-transform effort ------------
-
-# 1) Correct Atlas-3 hours
-# 2) If total hours < 1, round up to one, otherwise round to nearest whole number
-# 3) Log-transform rounded effort
-all_data_model_sub <- all_data_model_breeding %>%
-  # correct Atlas-3 hours
-  mutate(total_hours_corrected = if_else(atlas_period == "Atlas 3",
-                                                total_hours * conversion_factor,
-                                                total_hours),
-         # then round
-         total_hours_rounded = if_else(total_hours_corrected < 1,
-                                       1,
-                                       round(total_hours_corrected, 0)),
-         # then take log
-         log_effort_rounded = log(total_hours_rounded))
 
 # Save the final prepped dataframe and conversion factor ----------------
 
 saveRDS(all_data_model_sub, 
         file = file.path(prepped_data_dir, "final_PObs_dataset.rds"))
+
+# Save the BCR x period-specific mean habitat covariates ------
+
+write_csv(mean_ilr,
+          fil = file.path(prepped_data_dir, "mean_ilr.csv"))

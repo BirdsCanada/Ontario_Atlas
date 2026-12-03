@@ -19,6 +19,9 @@ library(DHARMa)
 
 # Settings -----------
 
+# Set contrasts to accommodate unbalance and allow Type III tests
+options(contrasts = c("contr.sum", "contr.poly"))
+
 # path to raw data folder
 data_path <- Sys.getenv("ONTARIO_ATLAS_DATA", unset = "")
 

@@ -123,6 +123,10 @@ atlas3_complete <- readRDS(file.path(download_dir, "atlas3_complete.rds"))
 all_species <- species_list %>%
   rename(scientific_name = ScientificName) %>%
   pull(scientific_name)
+# Northern Hawk Owl (owls, nightjars, AMWO, RUGR, WISN)
+only_NHOW <- ss_species %>%
+  filter(species_type == "Northern Hawk Owl") %>%
+  pull(scientific_name)
 # Nocturnal species (owls, nightjars, AMWO, RUGR, WISN)
 all_nocturnal <- ss_species %>%
   filter(species_type == "nocturnal") %>%
@@ -402,19 +406,19 @@ complete_records <- function(df = df,
   terms <- character(0)
   target_species <- character(0)
   if("Northern Hawk Owl" %in% groups) {
-    terms <- c(terms, "OWLS", "LEOW")
+    terms <- c(terms, "Northern Hawk Owl")
     target_species <- c(target_species, only_NHOW)
   }
   if("Owl" %in% groups) {
-    terms <- c(terms, "OWLS", "LEOW")
+    terms <- c(terms, "Nocturnal")
     target_species <- c(target_species, all_nocturnal)
     }
   if("Nightjars" %in% groups) {
-    terms <- c(terms, "Nightjars")
+    terms <- c(terms, "Nocturnal")
     target_species <- c(target_species, all_nocturnal)
     }
   if("Marsh Birds" %in% groups) {
-    terms <- c(terms, "Marsh")
+    terms <- c(terms, "General")
     target_species <- c(target_species, all_species)
   }
   if("General" %in% groups) {

@@ -71,7 +71,7 @@ get_species_data <- function(species_name,
 #   Atlas period
 #   BCR x atlas period
 #   Log effort
-#   Habitat covariates (PC 1-4)
+#   Habitat covariates
 # Random effects:
 #   Atlasser ID (intercept)
 #   Square (intercept)
@@ -80,7 +80,7 @@ get_species_data <- function(species_name,
 fit_species_model <- function(species_data){
   
   glmmTMB(detected ~ bcr.f*atlas_period.f + log_effort_rounded + 
-            pc1 + pc2 + pc3 + pc4 +
+            ilr1 + ilr2 + ilr3 + ilr4 +
             (1|atlasser_id.f) + (1|square_id.f),
           family = binomial,
           data = species_data)
@@ -91,7 +91,7 @@ fit_species_model <- function(species_data){
 fit_species_model_noBCR <- function(species_data){
   
   glmmTMB(detected ~ atlas_period.f + log_effort_rounded + 
-            pc1 + pc2 + pc3 + pc4 +
+            ilr1 + ilr2 + ilr3 + ilr4 +
             (1|atlasser_id.f) + (1|square_id.f),
           family = binomial,
           data = species_data)
@@ -102,7 +102,7 @@ fit_species_model_noBCR <- function(species_data){
 fit_species_model_noPeriod <- function(species_data){
   
   glmmTMB(detected ~ bcr.f + log_effort_rounded + 
-            pc1 + pc2 + pc3 + pc4 +
+            ilr1 + ilr2 + ilr3 + ilr4 +
             (1|atlasser_id.f) + (1|square_id.f),
           family = binomial,
           data = species_data)
@@ -114,7 +114,7 @@ fit_species_model_noPeriod <- function(species_data){
 fit_species_model_none <- function(species_data){
   
   glmmTMB(detected ~ log_effort_rounded + 
-            pc1 + pc2 + pc3 + pc4 +
+            ilr1 + ilr2 + ilr3 + ilr4 +
             (1|atlasser_id.f) + (1|square_id.f),
           family = binomial,
           data = species_data)
@@ -149,37 +149,47 @@ fit_species_model_auto <- function(species_data){
 # predictions generated at 20 h of effort,
 # mean habitat covariate values (across the species dataset),
 # and for a typical atlasser and square
+# optionally drop habitat variables from the model
 
 # returns list(prediction table, ggplot, model)
-predict_20h <- function(species_name){
+predict_20h <- function(species_name,
+                        include_habitat = TRUE){
   
   # get species data
-  species_data <- get_species_data(species_name)
+  species_data <- get_species_data(species_name) %>%
+    mutate(bcr.f = droplevels(bcr.f))
   
   # if there is no data for the species, warn and return NULL
   if(is.null(species_data) || nrow(species_data) == 0){
     warning("predict_20h(): no data for this species, returning NULL")
     return(NULL)
   }
-    
-  # make sure any unused levels of BCR are dropped
-  species_data <- species_data %>%
-    mutate(bcr.f = droplevels(bcr.f))
   
   # fit appropriate model for the species
   species_mod <- fit_species_model_auto(species_data)
+  
+  # drop habitat variables from model if specified
+  if(!include_habitat){
+    species_mod <- update(species_mod, . ~ . - ilr1 - ilr2 - ilr3 - ilr4)
+  }
   
   # get terms actually in model (atlas period and/or bcr)
   variable_names <- names(fixef(species_mod)$cond)
   has_bcr <- any(str_detect(variable_names, "bcr.f"))
   has_period <- any(str_detect(variable_names, "atlas_period.f"))
   
-  # summarize sample size
+  # summarize sample size by BCR and atlas period
   species_n <- species_data %>%
     group_by(atlas_period.f, bcr.f) %>%
     summarize(n_total_obs = n(), 
               n_detections = sum(detected),
               .groups = "drop")
+  
+  # summarize sample size province-wide in each Atlas period
+  species_n_overall <- species_n %>%
+    group_by(atlas_period.f) %>%
+    summarize(n_total_obs = sum(n_total_obs),
+              n_detections = sum(n_detections))
   
   # define set of covariate values for predictions
   covariate_values <- list(log_effort_rounded = log(20))
@@ -192,130 +202,99 @@ predict_20h <- function(species_name){
                                        levels = c(bcr_number_order, "Range-wide"))))
   }
   
-  # Species with a single BCR and Atlas period (one prediction):
-  if(!has_period & !has_bcr){
-    
-    # just one prediction (a single BCR and a single Atlas period)
-    species_predictions <- emmeans(species_mod, 
-                                 ~ 1, 
-                                 at = covariate_values,
-                                 type = "response") %>%
-      as_tibble() %>%
-      rename(predicted = prob,
-             conf.low = asymp.LCL,
-             conf.high = asymp.UCL) %>%
-      # add sample size, BCR, and atlas period
-      mutate(n_total_obs = species_n$n_total_obs,
-             n_detections = species_n$n_detections,
-             bcr.f = species_n$bcr.f,
-             atlas_period.f = species_n$atlas_period.f)
-    
-    # Species present in multiple periods and only one BCR:
-  } else if(has_period & !has_bcr){
-    
-    # get predictions by Atlas period
-    species_predictions <- emmeans(species_mod, 
-                                 ~ atlas_period.f, 
-                                 at = covariate_values,
-                                 type = "response") %>%
-      as_tibble() %>%
-      rename(predicted = prob,
-             conf.low = asymp.LCL,
-             conf.high = asymp.UCL) %>%
-      # join sample size by atlas period
-      left_join(species_n, by = c("atlas_period.f"))
+  # get mean ILR values across all atlas period x BCRs present in species data
+  cell_vals <- mean_ilr %>%
+    filter(paste(atlas_period, bcr_number) %in% paste(species_data$atlas_period, species_data$bcr_number)) %>%
+    mutate(atlas_period.f = factor(atlas_period),
+           bcr.f = factor(bcr_number, levels = bcr_number_order))
   
-    # Species present in multiple BCRs and only one Atlas period: 
-    # (only Lark Bunting, and uncertainty very high)
-  } else if(has_bcr & !has_period){
-    
-    # get predictions by BCR
-    species_predictions <- emmeans(species_mod, 
-                                 ~ bcr.f, 
-                                 at = covariate_values,
-                                 type = "response") %>%
-      as_tibble() %>%
-      rename(predicted = prob,
-             conf.low = asymp.LCL,
-             conf.high = asymp.UCL) %>%
-      # join sample size by BCR
-      left_join(species_n, by = c("bcr.f"))
-   
-    # Species present in multiple Atlas periods and BCRs: 
-  } else {
-    
-    # get predictions by BCR x Atlas period
-    species_predictions <- emmeans(species_mod, 
-                                ~ bcr.f*atlas_period.f, 
-                                 at = covariate_values,
-                                 type = "response") %>%
-      as_tibble() %>%
-      rename(predicted = prob,
-             conf.low = asymp.LCL,
-             conf.high = asymp.UCL) %>%
-      # join sample size by atlas period and BCR
-      left_join(species_n, by = c("atlas_period.f", "bcr.f"))
-    
-    # area weights: share of squares in each BCR (only BCRs where species is present)
-    # (named by BCR so they can be matched to the emmeans grid)
-    bcr_weights <- n_squares %>%
-      filter(bcr.f %in% levels(species_data$bcr.f)) %>%
-      mutate(bcr_weight = n_squares / sum(n_squares)) %>%
-      with(setNames(bcr_weight, as.character(bcr.f)))
-    # output is a vector of the BCR weights, named by BCR number
-    
-    # get sample size province-wide in each Atlas period
-    species_n_overall <- species_n %>%
-      group_by(atlas_period.f) %>%
-      summarize(n_total_obs = sum(n_total_obs),
-                n_detections = sum(n_detections))
-    
-    # Ontario-wide predictions: area-weighted means of BCR-specific probabilities
-    # get BCR-specific probabilities first, then average across those to get the area-weighted mean prob
-    
-    # first get logit-scale predictions
-    emm_full <- emmeans(species_mod,
-                        ~ bcr.f * atlas_period.f,
-                        at = covariate_values)
-    
-    # convert logit-scale grid to probability scale
-    emm_resp <- regrid(emm_full)
-    
-    # Empty BCR-period cells (inestimable) get weight 0, i.e. they contribute
-    # a detection probability of ~0 (species not detected there much/at all)
-    # row order of the grid
-    grid <- as.data.frame(emm_full)[, c("bcr.f", "atlas_period.f", "emmean")] 
-    # get a vector of the weights that is the same length and Atlas period-BCR order as the grid
-    w <- bcr_weights[as.character(grid$bcr.f)]
-    # zero out the inestimable cell(s)
-    w[is.na(grid$emmean)] <- 0
-    
-    # one coefficient vector per Atlas period
-    periods <- levels(grid$atlas_period.f)
-    coefs <- lapply(periods, function(p) ifelse(grid$atlas_period.f == p, w, 0))
-    names(coefs) <- periods
-    # coefs is a named list storing one vector of weights per Atlas period
-    
-    # get Ontario-wide averages
-    emm_complete <- contrast(emm_resp, method = coefs)
-    
-    overall_predictions <- summary(emm_complete, infer = T) %>%
-      as_tibble() %>%
-      rename(atlas_period.f = contrast,
-             predicted = estimate,
-             conf.low = asymp.LCL,
-             conf.high = asymp.UCL) %>%
-        # join sample size by atlas period
-        left_join(species_n_overall, by = c("atlas_period.f")) %>%
-        # add "Range-wide" as BCR
-        mutate(bcr.f = "Range-wide")
+  # add the fixed effort value for prediction
+  newdat <- cell_vals %>%
+    mutate(log_effort_rounded = covariate_values$log_effort_rounded)
+  
+  # Generate logit-scale predictions
+  # re.form = NA sets random effects to 0
+  pred <- predict(species_mod, 
+                  newdata = newdat, 
+                  type = "link", 
+                  re.form = NA, 
+                  se.fit = TRUE)
+  
+  # Back-transform predictions and add BCR areas (number of squares)
+  newdat <- newdat %>%
+    mutate(fit = pred$fit,
+           conf.low = plogis(fit - 1.96*pred$se.fit),
+           conf.high = plogis(fit + 1.96*pred$se.fit),
+           predicted = plogis(fit)) %>%
+    left_join(n_squares, by = "bcr.f") %>%
+    # join sample size by BCR and period
+    left_join(species_n, by = c("atlas_period.f", "bcr.f"))
 
-    species_predictions <- bind_rows(species_predictions, overall_predictions)
+  # If the model has a BCR term, estimate range-wide PObs weighted by BCR area
+  if(has_bcr) {
     
-  }
+    # Design matrix and fixed-effect parameters - always has BCR, may not have period
+    if(has_bcr & has_period){
+      X <- model.matrix(~ bcr.f * atlas_period.f + log_effort_rounded +
+                          ilr1 + ilr2 + ilr3 + ilr4,
+                        data = newdat)
+    } else{
+      X <- model.matrix(~ bcr.f + log_effort_rounded +
+                          ilr1 + ilr2 + ilr3 + ilr4,
+                        data = newdat)
+    }
+    
+    beta <- glmmTMB::fixef(species_mod)$cond
+    V <- vcov(species_mod)$cond
+    
+    # Get any coefficients with non-finite estimates or variance
+    # (from BCR x period groups with no data)
+    bad <- names(beta)[!is.finite(beta)]
+    
+    # coefficients to keep
+    keep <- setdiff(names(beta), bad)
+    beta <- beta[keep]
+    
+    # remove "bad" coefficients
+    V <- V[keep, keep, drop = FALSE]
+    X <- X[, keep, drop = FALSE]
+    
+    # check
+    stopifnot(identical(colnames(X), names(beta)))
+    
+    # simulate CIs from sampling distribution of the coefficients
+    # take 5,000 draws of the weighted mean for a period, then take mean and quantiles to get estimate and CI
+    set.seed(1)
+    B <- MASS::mvrnorm(5000, beta, V)
+    P <- plogis(X %*% t(B)) # matrix of predicted probabilities with one row per BCR x period and one column per simulation draw
+    # P[i,j] is the predicted probability for bcr x period i under the j-th plausible set of coefficients
+    
+    overall_predictions <- lapply(levels(newdat$atlas_period.f), function(per){
+      i <- newdat$atlas_period.f == per
+      # weight = n squares in the bcr x period / n squares in all bcrs in the period
+      w <- newdat$n_squares[i] / sum(newdat$n_squares[i])
+      d <- colSums(w * P[i, , drop = FALSE])
+      data.frame(atlas_period = per,
+                 predicted = mean(d),
+                 conf.low = quantile(d, 0.025),
+                 conf.high = quantile(d, 0.975))
+    }) %>%
+      bind_rows() %>%
+      mutate(atlas_period.f = factor(atlas_period),
+             bcr.f = "Range-wide") %>%
+      # join sample size in each period
+      left_join(species_n_overall, by = "atlas_period.f")
+    
+    # add overall predictions to bcr-specific ones
+    newdat <- bind_rows(newdat,
+                        overall_predictions) 
+    
+  } 
   
-  # add grouping variable for plotting (bcr-level vs. range-wide)
-  species_predictions <- format_bcr(species_predictions)
+  # add grouping variable for plotting if relevant (bcr-level vs. overall)
+  species_predictions <- format_bcr(newdat) %>%
+    # complete rows to make cols in plot equal width
+    complete(nesting(bcr.f, grouping), atlas_period.f)
   
   # dodge constant
   dodge <- 0.7
@@ -323,8 +302,8 @@ predict_20h <- function(species_name){
   # Plot ------
   
   species_plot <- ggplot(species_predictions, aes(bcr.f, predicted, 
-                                                   color = atlas_period.f,
-                                                   fill = atlas_period.f)) +
+                                                  color = atlas_period.f,
+                                                  fill = atlas_period.f)) +
     geom_col(width = 0.7,
              position = position_dodge(width = dodge),
              alpha = 0.7,
@@ -333,7 +312,7 @@ predict_20h <- function(species_name){
                   position = position_dodge(width = dodge),
                   width = 0.15) +
     geom_text(aes(y = conf.high,
-                  label = paste0("n = ", n_total_obs)),
+                  label = paste0("n = ", n_detections, "/", n_total_obs)),
               position = position_dodge(width = dodge),
               hjust = -0.1,
               color = "black",
@@ -343,8 +322,9 @@ predict_20h <- function(species_name){
     cowplot::theme_cowplot() +
     scale_color_manual(values = atlas_colors,
                        aesthetics = c("color", "fill")) +
-    scale_y_continuous(expand = expansion(mult = c(0, 0.17))) +
-    labs(y = "Square-level probability of observation",
+    scale_y_continuous(expand = expansion(mult = c(0, 0.22)),
+                       labels = scales::percent) +
+    labs(y = "Square-level probability of observation (%)",
          x = "BCR",
          color = "",
          fill = "") +
@@ -408,7 +388,7 @@ save_species_plot <- function(species_name){
          file = file.path(final_output_dir, paste0(common_name_file, "_PObs.png")),
          bg = "white",
          height = 5.5,
-         width = 7,
+         width = 7.5,
          dpi = 400)
   
   # make a table of PObs by BCR and Atlas period

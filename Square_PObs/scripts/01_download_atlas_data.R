@@ -142,7 +142,9 @@ special_surveys_raw <- nc_data_dl(collections = "ONATLAS3SS",
 
 # remove columns that contain only NAs and keep only important columns
 special_surveys <- special_surveys_raw %>%
-  clean_dataframe()
+  clean_dataframe() %>%
+  # add observation date
+  mutate(observation_date = as.character(ymd(paste(survey_year, survey_month, survey_day, sep = "-"))))
 
 ##### Combine Atlas-3 datasets --------------
 
@@ -217,5 +219,3 @@ saveRDS(atlas1, file = file.path(download_dir, "atlas1.rds"))
 saveRDS(atlas2, file = file.path(download_dir, "atlas2.rds"))
 saveRDS(atlas2_pc, file = file.path(download_dir, "atlas2_pc.rds"))
 saveRDS(atlas3_complete, file = file.path(download_dir, "atlas3_complete.rds"))
-
-

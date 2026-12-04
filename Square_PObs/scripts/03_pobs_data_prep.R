@@ -449,8 +449,6 @@ for(i in seq_len(length(protocol_subsets))){
   subset_complete <- complete_records(df = protocol_subsets[[i]], 
                                       groups = groups_i)
   protocols_complete[[i]] <- subset_complete
-  # protocols_complete <- protocols_complete %>%
-  #   bind_rows(subset_complete)
 }
 
 # Bind completed datasets together
@@ -638,3 +636,4 @@ saveRDS(all_data_model_sub,
 
 write_csv(mean_ilr,
           file = file.path(prepped_data_dir, "mean_ilr.csv"))
+

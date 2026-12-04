@@ -233,10 +233,16 @@ predict_20h <- function(species_name,
   # If the model has a BCR term, estimate range-wide PObs weighted by BCR area
   if(has_bcr) {
     
-    # Design matrix and fixed-effect parameters
-    X <- model.matrix(~ bcr.f * atlas_period.f + log_effort_rounded +
-                        ilr1 + ilr2 + ilr3 + ilr4,
-                      data = newdat)
+    # Design matrix and fixed-effect parameters - always has BCR, may not have period
+    if(has_bcr & has_period){
+      X <- model.matrix(~ bcr.f * atlas_period.f + log_effort_rounded +
+                          ilr1 + ilr2 + ilr3 + ilr4,
+                        data = newdat)
+    } else{
+      X <- model.matrix(~ bcr.f + log_effort_rounded +
+                          ilr1 + ilr2 + ilr3 + ilr4,
+                        data = newdat)
+    }
     
     beta <- glmmTMB::fixef(species_mod)$cond
     V <- vcov(species_mod)$cond

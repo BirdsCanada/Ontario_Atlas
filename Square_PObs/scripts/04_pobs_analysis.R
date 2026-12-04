@@ -1,8 +1,8 @@
 # Estimate BCR-level probability of observation across Atlas 1, 2, and 3 #
 # Author: Sarah Mueller
-# Last updated: Nov 19, 2026
+# Last updated: Dec 4, 2026
 
-##### run first three scripts (download and prep data) first
+##### run scripts 01-03 first
 
 # Set up --------------
 
@@ -17,9 +17,6 @@ library(glmmTMB)
 library(DHARMa)
 
 # Settings -----------
-
-# Set contrasts to accommodate unbalance and allow Type III tests
-options(contrasts = c("contr.sum", "contr.poly"))
 
 # path to raw data folder
 data_path <- Sys.getenv("ONTARIO_ATLAS_DATA", unset = "")
@@ -53,7 +50,7 @@ all_data_model_sub <- readRDS(paste0(output_path, "final_PObs_dataset/final_PObs
 atlas_squares <- read_sf(paste0(data_path, "atlas_squares_complete_with_BCR/atlas_squares_with_bcr.shp"))
  
 # Load habitat covariate means
-mean_ilr <- read_csv(paste0(output_path, "mean_ilr.csv"))
+mean_ilr <- read_csv(paste0(output_path, "final_PObs_dataset/mean_ilr.csv"))
 
 # Get number of squares in each BCR to use as area weights ---------
 
@@ -112,3 +109,4 @@ if(length(failed_species) > 0){
   message(length(failed_species), " species failed; see output/failed_species.txt")
   writeLines(failed_species, paste0(output_path, "failed_species.txt"))
 }
+

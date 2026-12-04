@@ -263,10 +263,10 @@ predict_20h <- function(species_name,
     P <- plogis(X %*% t(B)) # matrix of predicted probabilities with one row per BCR x period and one column per simulation draw
     # P[i,j] is the predicted probability for bcr x period i under the j-th plausible set of coefficients
     
-    overall_predictions <- lapply(levels(newdat1$atlas_period.f), function(per){
-      i <- newdat1$atlas_period.f == per
+    overall_predictions <- lapply(levels(newdat$atlas_period.f), function(per){
+      i <- newdat$atlas_period.f == per
       # weight = n squares in the bcr x period / n squares in all bcrs in the period
-      w <- newdat1$n_squares[i] / sum(newdat1$n_squares[i])
+      w <- newdat$n_squares[i] / sum(newdat$n_squares[i])
       d <- colSums(w * P[i, , drop = FALSE])
       data.frame(atlas_period = per,
                  predicted = mean(d),
@@ -316,8 +316,9 @@ predict_20h <- function(species_name,
     cowplot::theme_cowplot() +
     scale_color_manual(values = atlas_colors,
                        aesthetics = c("color", "fill")) +
-    scale_y_continuous(expand = expansion(mult = c(0, 0.22))) +
-    labs(y = "Square-level probability of observation",
+    scale_y_continuous(expand = expansion(mult = c(0, 0.22)),
+                       labels = scales::percent) +
+    labs(y = "Square-level probability of observation (%)",
          x = "BCR",
          color = "",
          fill = "") +

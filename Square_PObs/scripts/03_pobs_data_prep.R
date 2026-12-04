@@ -16,6 +16,8 @@ rm(list = ls())
 
 library(tidyverse)
 library(sf)
+library(janitor)
+library(compositions)
 
 # Settings ---------
 

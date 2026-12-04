@@ -14,7 +14,6 @@ library(sf)
 
 # for regression
 library(glmmTMB)
-library(emmeans)
 library(DHARMa)
 
 # Settings -----------
@@ -52,6 +51,9 @@ all_data_model_sub <- readRDS(paste0(output_path, "final_PObs_dataset/final_PObs
 
 # Load Atlas square shapefile
 atlas_squares <- read_sf(paste0(data_path, "atlas_squares_complete_with_BCR/atlas_squares_with_bcr.shp"))
+ 
+# Load habitat covariate means
+mean_ilr <- read_csv(paste0(output_path, "mean_ilr.csv"))
 
 # Get number of squares in each BCR to use as area weights ---------
 

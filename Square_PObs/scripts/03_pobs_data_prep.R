@@ -4,11 +4,11 @@
 
 # Run scripts 01 and 02 first
 
-# Output dataframes have one row per atlasser x square x year x species, with:
+# Outputs: 
+# 1) all_model_data_sub has one row per atlasser x square x year x species, with:
 #   binary detected variable,
 #   effort, habitat covariates, BCR
-# 1) all_model_data has the complete dataset
-# 2) all_model_data_sub has data from BCRs where a species does not breed removed
+# 2) mean_ilr has the BCR x period-specific habitat covariate means
 
 # Set up --------------
 
@@ -41,12 +41,6 @@ breeding_codes <- c("SH", "SM", "H", "S", "M", "P", "T", "D", "V", "A", "B", "N"
 
 # Drop species with fewer detections than this
 min_detections <- 10
-
-# Number of habitat PCs to keep
-n_pcs <- 4
-
-# Warn if the kept PCs explain less variance than this threshold
-min_var <- 0.80
 
 # pattern to match ARU recordings in Remarks field
 aru_pat <- paste0(
@@ -81,7 +75,7 @@ atlas_squares <- read_sf(paste0(data_path, "atlas_squares_complete_with_BCR/atla
 species_list <- read_csv(paste0(data_path, "atlas3_specieslist.csv"))
 
 # Special survey species list
-ss_species <- read_csv(paste0(data_path, "special_survey_species_Dec_2026.csv"))
+special_species <- read_csv(paste0(data_path, "special_survey_species_Dec_2026.csv"))
 
 # read in safe dates spreadsheet and process
 safe_dates <- read_csv(paste0(data_path, "OnAtlasSafeDates_update_2026-11-18.csv")) %>%
@@ -126,11 +120,11 @@ all_species <- species_list %>%
   rename(scientific_name = ScientificName) %>%
   pull(scientific_name)
 # Northern Hawk Owl (owls, nightjars, AMWO, RUGR, WISN)
-only_NHOW <- ss_species %>%
+only_NHOW <- special_species %>%
   filter(species_type == "Northern Hawk Owl") %>%
   pull(scientific_name)
 # Nocturnal species (owls, nightjars, AMWO, RUGR, WISN)
-all_nocturnal <- ss_species %>%
+all_nocturnal <- special_species %>%
   filter(species_type == "nocturnal") %>%
   pull(scientific_name)
 
@@ -147,12 +141,12 @@ atlas12 <- atlas1 %>%
 # Summarize Atlas-3 data to level of Atlas-1 and 2 --------------
 
 # one record atlasser x square x year x species
-# drop incidental records
+# drop incidental records (except special surveys)
 # maintain "no species observed" checklists, which have species_id 0 or NA
 
 # prep Atlas-3 data for summarizing
 atlas3_tmp1 <- atlas3_complete %>%
-  # drop incidental surveys
+  mutate(all_species_reported = if_else(survey_type == "special survey", "Y", all_species_reported)) %>%
   filter(all_species_reported != "N") %>%
   # join CWS waterfowl surveys
   bind_rows(cws_surveys) %>%
@@ -479,9 +473,6 @@ summary(all_data_complete$total_hours)
 stopifnot(nrow(all_data_complete) == nrow(distinct(all_data_complete,
                                          utm_square, collector_number, survey_year, scientific_name)))
 
-# # table number of detections and non-detections for each species
-# with(all_data_complete, table(scientific_name, detected))
-
 ##### Add an Atlas period variable ----------------
 
 all_data_tmp <- all_data_complete %>%
@@ -563,7 +554,9 @@ final_ratios <- filter(ratios, ratio <= ratio_cutoff)
 # get conversion factor = mean of ratios
 conversion_factor <- mean(final_ratios$ratio)
 
-# Filtering and processing steps
+##### Filtering and processing ------
+
+# Steps:
 # 1) Join habitat covariates by square and Atlas period
 # 2) Drop NAs in modelling variables
 # 3) Drop records with total hours = 0
@@ -644,4 +637,4 @@ saveRDS(all_data_model_sub,
 # Save the BCR x period-specific mean habitat covariates ------
 
 write_csv(mean_ilr,
-          fil = file.path(prepped_data_dir, "mean_ilr.csv"))
+          file = file.path(prepped_data_dir, "mean_ilr.csv"))

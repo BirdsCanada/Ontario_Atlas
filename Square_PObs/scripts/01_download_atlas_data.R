@@ -1,6 +1,6 @@
 # Download and clean Atlas-3 data #
 # Author: Sarah Mueller
-# Last updated: Nov 19, 2026
+# Last updated: Dec 4, 2026
 
 # Get Atlas data from NatureCounts and format for easy use
 # Update species' scientific and common names
@@ -84,7 +84,7 @@ clean_dataframe <- function(df) {
     mutate(all_species_reported = case_when(
       all_species_reported == "No" ~ "N",
       all_species_reported == "Yes" ~ "Y",
-      T ~ NA
+      TRUE ~ all_species_reported
     ))
   
 }
@@ -116,6 +116,9 @@ with_nosleep({
   
 })
 
+# save raw data for backup
+write_csv(atlas3_raw, file = file.path(download_dir, "atlas3_BE_DO_raw.csv"))
+
 # clean up
 atlas3 <- atlas3_raw %>%
   clean_dataframe()
@@ -128,6 +131,9 @@ point_counts_raw <- nc_data_dl(collections = "ONATLAS3PC",
                            username = my_username,
                            timeout = 10000)
 
+# save raw data for backup
+write_csv(point_counts_raw, file = file.path(download_dir, "atlas3_PC_raw.csv"))
+
 # remove columns that contain only NAs and keep only important columns
 point_counts <- point_counts_raw %>%
   clean_dataframe()
@@ -139,6 +145,9 @@ special_surveys_raw <- nc_data_dl(collections = "ONATLAS3SS",
                            request_id = request_3SS,
                            username = my_username,
                            timeout = 10000)
+
+# save raw data for backup
+write_csv(special_surveys_raw, file = file.path(download_dir, "atlas3_SS_raw.csv"))
 
 # remove columns that contain only NAs and keep only important columns
 special_surveys <- special_surveys_raw %>%
@@ -183,11 +192,17 @@ atlas2_raw <- nc_data_dl(collections = "OBBA2BE_RAW",
                          username = my_username,
                          timeout = 10000)
 
+# save raw data for backup
+write_csv(atlas2_raw, file = file.path(download_dir, "atlas2_BE_raw.csv"))
+
 # download point counts
 atlas2_pc_raw <- nc_data_dl(collections = "OBBA2PC",
                             info = my_info,
                             username = my_username,
                             timeout = 10000)
+
+# save raw data for backup
+write_csv(atlas2_pc_raw, file = file.path(download_dir, "atlas2_PC_raw.csv"))
 
 # prep Atlas-2 datasets
 atlas2 <- atlas2_raw %>%
@@ -208,6 +223,9 @@ atlas1_raw <- nc_data_dl(collections = "OBBA1BE_RAW",
                      info = my_info,
                      username = my_username,
                      timeout = 10000)
+
+# save raw data for backup
+write_csv(atlas1_raw, file = file.path(download_dir, "atlas1_BE_raw.csv"))
 
 atlas1 <- atlas1_raw %>%
   clean_dataframe() %>%

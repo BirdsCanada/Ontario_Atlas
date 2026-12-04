@@ -14,7 +14,6 @@ library(sf)
 
 # for regression
 library(glmmTMB)
-library(emmeans)
 library(DHARMa)
 
 # Settings -----------

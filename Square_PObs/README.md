@@ -37,7 +37,7 @@ CRAN:
 ```r
 install.packages(c(
   "NoSleepR", "tidyverse", "janitor", "sf", "terra", "cowplot",
-  "exactextractr", "compositions", "glmmTMB", "emmeans", "DHARMa", "MASS"
+  "exactextractr", "compositions", "glmmTMB", "DHARMa", "MASS"
 ))
 ```
 

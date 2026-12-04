@@ -117,7 +117,7 @@ with_nosleep({
 })
 
 # save raw data for backup
-write_csv(atlas3_raw, file = file.path(download_dir, "atlas3_BE_DO_raw.csv"))
+saveRDS(atlas3_raw, file = file.path(download_dir, "atlas3_BE_DO_raw.rds"))
 
 # clean up
 atlas3 <- atlas3_raw %>%
@@ -132,7 +132,7 @@ point_counts_raw <- nc_data_dl(collections = "ONATLAS3PC",
                            timeout = 10000)
 
 # save raw data for backup
-write_csv(point_counts_raw, file = file.path(download_dir, "atlas3_PC_raw.csv"))
+saveRDS(point_counts_raw, file = file.path(download_dir, "atlas3_PC_raw.rds"))
 
 # remove columns that contain only NAs and keep only important columns
 point_counts <- point_counts_raw %>%
@@ -147,7 +147,7 @@ special_surveys_raw <- nc_data_dl(collections = "ONATLAS3SS",
                            timeout = 10000)
 
 # save raw data for backup
-write_csv(special_surveys_raw, file = file.path(download_dir, "atlas3_SS_raw.csv"))
+saveRDS(special_surveys_raw, file = file.path(download_dir, "atlas3_SS_raw.rds"))
 
 # remove columns that contain only NAs and keep only important columns
 special_surveys <- special_surveys_raw %>%
@@ -193,7 +193,7 @@ atlas2_raw <- nc_data_dl(collections = "OBBA2BE_RAW",
                          timeout = 10000)
 
 # save raw data for backup
-write_csv(atlas2_raw, file = file.path(download_dir, "atlas2_BE_raw.csv"))
+saveRDS(atlas2_raw, file = file.path(download_dir, "atlas2_BE_raw.rds"))
 
 # download point counts
 atlas2_pc_raw <- nc_data_dl(collections = "OBBA2PC",
@@ -202,7 +202,7 @@ atlas2_pc_raw <- nc_data_dl(collections = "OBBA2PC",
                             timeout = 10000)
 
 # save raw data for backup
-write_csv(atlas2_pc_raw, file = file.path(download_dir, "atlas2_PC_raw.csv"))
+saveRDS(atlas2_pc_raw, file = file.path(download_dir, "atlas2_PC_raw.rds"))
 
 # prep Atlas-2 datasets
 atlas2 <- atlas2_raw %>%
@@ -225,7 +225,7 @@ atlas1_raw <- nc_data_dl(collections = "OBBA1BE_RAW",
                      timeout = 10000)
 
 # save raw data for backup
-write_csv(atlas1_raw, file = file.path(download_dir, "atlas1_BE_raw.csv"))
+saveRDS(atlas1_raw, file = file.path(download_dir, "atlas1_BE_raw.rds"))
 
 atlas1 <- atlas1_raw %>%
   clean_dataframe() %>%

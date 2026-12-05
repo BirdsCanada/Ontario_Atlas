@@ -92,9 +92,11 @@ species_test <- c("Palm Warbler","Eastern Screech-Owl",
                   "Great Gray Owl","Boreal Owl",
                   "Great Blue Heron","Least Bittern",
                   "Sora","Olive-sided Flycatcher",
-                  "Canada Goose","Red-winged Blackbird")
-
-species_test <- c("Palm Warbler","Olive-sided Flycatcher","Winter Wren","Tufted Titmouse","Trumpeter Swan","Brewer's Blackbird","Upland Sandpiper","Peregrine Falcon")
+                  "Canada Goose","Red-winged Blackbird",
+                  "Palm Warbler","Olive-sided Flycatcher",
+                  "Winter Wren","Tufted Titmouse","Trumpeter Swan","Brewer's Blackbird",
+                  "Upland Sandpiper","Peregrine Falcon",
+                  "White-crowned Sparrow","Blackpoll Warbler","Boreal Chickadee","Fox Sparrow","Wilson's Warbler","Greater Yellowlegs","Common Nighthawk")
 
 # ---- Survey type used for prediction (see choose_prediction_survey()) ----
 # Only matters in modes with special surveys (fit_PC_ARU_CL with

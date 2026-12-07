@@ -204,7 +204,7 @@ calibrate_pc_lambda <- function(target_prob,
 # WHAT IS FILTERED (in 06, once)
 #   - Surveys outside the species x region safe-date window are dropped
 #     (no-safe-date regions use the narrowest cross-regional window).
-#   - Counts in biological regions with NO safe-date window for the species are
+#   - Counts in BCRs with NO safe-date window for the species are
 #     set to 0, so every downstream count (detection summaries, modelability,
 #     error family, the fit itself) sees the same zeroed data.
 #   Survey types are NOT filtered: every record holds point counts, ARUs,
@@ -221,24 +221,24 @@ sp_data_path <- function(dir, sp_english) {
 
 # Build the per-species record written by script 06.
 #
-# surveys_f      Filtered survey sf; must carry survey_id, Biol_Region, DayOfYear.
+# surveys_f      Filtered survey sf; must carry survey_id, BCR, DayOfYear.
 # count_vec      Species count vector, row-aligned with surveys_f.
-# sp_safe_dates  MODELLING windows: one row per biological region, every window
-#                filled. Regions the species breeds in keep their own safe-date
-#                window; regions with no safe dates borrow the narrowest
-#                cross-regional window (assigned in 06). Used HERE to decide which
+# sp_safe_dates  MODELLING windows: one row per BCR, every window
+#                filled. BCRs the species breeds in keep their own safe-date
+#                window; BCRs with no safe dates borrow the narrowest
+#                cross-BCR window (assigned in 06). Used HERE to decide which
 #                surveys enter the model -- including the (mostly zero) surveys in
-#                no-safe-date regions that bend the SPDE toward zero.
-#                Must have Biol_Region, start_doy, end_doy (all non-NA).
+#                no-safe-date BCRs that bend the SPDE toward zero.
+#                Must have BCR, start_doy, end_doy (all non-NA).
 # sp_safe_dates_unmodified
 #                ORIGINAL safe-date definitions: same rows, but start_doy/end_doy
-#                are NA in regions where the species has no safe dates. Stored
+#                are NA in BCRs where the species has no safe dates. Stored
 #                verbatim and NOT used for filtering here; 07a/07b ship it into
 #                each prediction file and scripts 08 and 09 use it to zero
-#                predictions in the no-safe-date regions. Keeping both objects on the record is
+#                predictions in the no-safe-date BCRs. Keeping both objects on the record is
 #                what lets "fit everywhere, predict only where safe" stay coherent.
 #                Also used HERE to zero counts in its NA-window (no-safe-date)
-#                regions: those surveys stay in the record as zeros.
+#                BCRs: those surveys stay in the record as zeros.
 #
 # Returns a list, or NULL if no surveys survive the safe-date filter.
 make_sp_dat_record <- function(surveys_f,
@@ -260,13 +260,13 @@ make_sp_dat_record <- function(surveys_f,
                max(sp_safe_dates$start_doy, na.rm = TRUE)) / 2
   
   windows <- sp_safe_dates %>%
-    dplyr::select(Biol_Region, start_doy, end_doy)
+    dplyr::select(BCR, start_doy, end_doy)
   
   sp_dat <- surveys_f %>%
     sf::st_drop_geometry() %>%
     dplyr::mutate(count = count_vec) %>%
-    dplyr::filter(Biol_Region %in% windows$Biol_Region) %>%
-    dplyr::left_join(windows, by = "Biol_Region") %>%
+    dplyr::filter(BCR %in% windows$BCR) %>%
+    dplyr::left_join(windows, by = "BCR") %>%
     dplyr::filter(
       !is.na(start_doy),
       !is.na(end_doy),
@@ -276,13 +276,13 @@ make_sp_dat_record <- function(surveys_f,
   
   if (nrow(sp_dat) == 0) return(NULL)
 
-  # Zero detections in regions with no safe dates for this species. Done here,
+  # Zero detections in BCRs with no safe dates for this species. Done here,
   # before any sample-size summary, so detections the model will treat as zeros
   # can never help a species clear a modelability threshold.
-  nonsafe_regions <- sp_safe_dates_unmodified$Biol_Region[
+  nonsafe_regions <- sp_safe_dates_unmodified$BCR[
     is.na(sp_safe_dates_unmodified$start_doy) | is.na(sp_safe_dates_unmodified$end_doy)
   ]
-  zero_idx <- sp_dat$Biol_Region %in% nonsafe_regions & sp_dat$count > 0
+  zero_idx <- sp_dat$BCR %in% nonsafe_regions & sp_dat$count > 0
   sp_dat$count[zero_idx] <- 0
 
   list(
@@ -468,9 +468,10 @@ assess_modelability <- function(sp_dat, min_squares = 20) {
       n_detections       = sum(det),
       n_detections_PC    = sum(det & Survey_Type == "Point_Count"),
       n_detections_ARU   = sum(det & Survey_Type == "ARU"),
+      n_detections_BBS   = sum(det & Survey_Type == "BBS"),
       n_detections_BBA   = sum(det & Survey_Type == "Breeding Bird Atlas"),
       n_detections_LT    = sum(det & Survey_Type == "Linear transect"),
-      n_detections_SS    = sum(det & !Survey_Type %in% c("Point_Count", "ARU",
+      n_detections_SS    = sum(det & !Survey_Type %in% c("Point_Count", "ARU", "BBS",
                                                          "Breeding Bird Atlas",
                                                          "Linear transect")),
       .groups = "drop"
@@ -806,6 +807,8 @@ aru_bcr_summary <- function(mod) {
 # few multi-visit sites remain to identify sigma_site.
 #
 # Checklists are not modelled here -- use fit_PC_ARU_CL() for those.
+# Survey types: Point_Count (the reference protocol), ARU (effect_ARU_*) and
+# BBS (Breeding Bird Survey 3-min stops; own intercept, effect_BBS).
 #
 # Requires sp_dat columns: count, Atlas3, Atlas3_c, Hours_After_Reference,
 # days_midpoint, ARU, Survey_Type, square_atlas, site_id, geometry.
@@ -852,6 +855,13 @@ fit_PC_ARU <- function(
     # 1-minute window recovers the bulk of a 5-minute count. mean 0 stays
     # agnostic about sign.
     aru_prior_sd = log(5) / 2,
+
+    # BBS protocol effect (effect_BBS): contrast of a 3-min Breeding Bird Survey
+    # stop against a 5-min point count on the log link. It absorbs the shorter
+    # count, the roadside placement and the BBS observer pool together, so the
+    # prior is as wide as the ARU one: mean 0, SD = bbs_prior_sd (default
+    # log(5)/2, ~95% of prior mass within a factor of ~5 of the PC reference).
+    bbs_prior_sd = log(5) / 2,
 
     # BCR-specific ARU adjustment (aru_bcr). One iid log-scale deviation per BCR,
     # added to every ARU row in that BCR, so the 1-, 3- and 5-min ARU contrasts
@@ -988,6 +998,32 @@ fit_PC_ARU <- function(
   # silently back into that reference.
   stopifnot(all(sp_dat$ARU_1min + sp_dat$ARU_3min + sp_dat$ARU_5min == sp_dat$ARU))
   
+  # ----------------------------------------------------------------------------
+  # 3a. Survey types and the BBS indicator
+  # ----------------------------------------------------------------------------
+  # Point counts are the reference protocol; ARU and BBS rows each carry their
+  # own protocol effect. Any other type would fold silently into the point-count
+  # reference, so stop instead.
+  unknown_types <- setdiff(unique(sp_dat$Survey_Type), c("Point_Count", "ARU", "BBS"))
+  if (length(unknown_types) > 0) {
+    stop("fit_PC_ARU(): rows with unrecognised Survey_Type (",
+         paste(unknown_types, collapse = ", "),
+         "). Expected Point_Count, ARU or BBS; use fit_PC_ARU_CL() for ",
+         "checklists and special surveys.")
+  }
+
+  # BBS indicator: 1 on BBS rows, 0 elsewhere. Built here from Survey_Type, so
+  # it always matches the rows being fit. The effect_BBS term is added only when
+  # BBS rows exist (sections 10 and 11).
+  is_bbs     <- sp_dat$Survey_Type == "BBS"
+  sp_dat$BBS <- as.numeric(is_bbs)
+  n_bbs      <- sum(is_bbs)
+
+  message(
+    "  sample sizes: ", sum(sp_dat$Survey_Type == "Point_Count"), " PC + ",
+    sum(sp_dat$Survey_Type == "ARU"), " ARU + ", n_bbs, " BBS"
+  )
+
   # ----------------------------------------------------------------------------
   # 3b. Site index for the repeated-measures random effect
   # ----------------------------------------------------------------------------
@@ -1243,6 +1279,20 @@ fit_PC_ARU <- function(
     "TOD_global(main = Hours_After_Reference, model = TOD_spde) + ",
     "DOY_global(main = days_midpoint, model = DOY_spde)",
 
+    # BBS intercept, only when BBS rows exist (so the component always has data).
+    if (n_bbs > 0) {
+      paste0(
+        " + effect_BBS(
+               1,
+               model = 'linear',
+               mean.linear = 0,
+               prec.linear = ", 1 / (bbs_prior_sd^2), "
+             )"
+      )
+    } else {
+      ""
+    },
+
     # Atlas-square iid, only when include_square = TRUE.
     if (use_square_re) {
       "+ kappa_diff(
@@ -1322,6 +1372,9 @@ fit_PC_ARU <- function(
     # aru_bcr_w is 1 on ARU rows only, so this shifts all three ARU contrasts
     # by the same BCR-specific amount and leaves every other row untouched.
     if (use_aru_bcr) " + aru_bcr_w * aru_bcr" else "",
+
+    # BBS is 1 on BBS rows only, so effect_BBS is zero on every other row.
+    if (n_bbs > 0) " + BBS * effect_BBS" else "",
 
     if (nchar(covar_terms_str) > 0) {
       paste0(" + ", covar_terms_str)
@@ -1450,6 +1503,8 @@ fit_PC_ARU <- function(
   fit$doy_fixed_range <- fixed_DOY_range
   fit$doy_knot_gap    <- DOY_knot_gap
   fit$aru_prior_sd    <- aru_prior_sd   # shared SD for the ARU_1min/3min/5min contrasts
+  fit$bbs_prior_sd    <- bbs_prior_sd   # SD of the effect_BBS prior
+  fit$n_bbs_obs       <- n_bbs          # BBS rows fitted (0 = no effect_BBS term)
   fit$use_aru_bcr     <- use_aru_bcr    # BCR-specific ARU adjustment fitted?
   fit$aru_bcr_levels  <- aru_bcr_index$aru_bcr_levels   # BCR label for each aru_bcr level
   fit$prior_aru_bcr_pcprec <- prior_aru_bcr_pcprec
@@ -1495,6 +1550,10 @@ fit_PC_ARU_CL <- function(
     # log(1/5): most birds at a location are detected in the first minute, so a
     # 1-minute window recovers the bulk of a 5-minute count.
     aru_prior_sd = log(5) / 2,
+
+    # BBS protocol effect (effect_BBS): 3-min Breeding Bird Survey stop vs a
+    # 5-min point count. See fit_PC_ARU().
+    bbs_prior_sd = log(5) / 2,
 
     # BCR-specific ARU adjustment (aru_bcr): one iid log-scale deviation per BCR
     # applied to all three ARU contrasts at once. See fit_PC_ARU() for details.
@@ -1732,27 +1791,34 @@ fit_PC_ARU_CL <- function(
       if (r[["kept"]] == 1) "KEEP intercept" else "DROP rows"))
   }
 
-  # PC + ARU (structured) and BBA (stationary checklist) share one predictor; LT
-  # and each KEPT special type add their own intercept. All share the site-level
-  # random effect built in 3b. Masks are computed on the FINAL row set.
+  # PC + ARU (structured) and BBA (stationary checklist) share one predictor; BBS,
+  # LT and each KEPT special type add their own intercept. All share the
+  # site-level random effect built in 3b. Masks are computed on the FINAL row set.
   is_pc_aru     <- sp_dat$Survey_Type %in% c("Point_Count", "ARU")
+  is_bbs        <- sp_dat$Survey_Type == "BBS"
   is_bba        <- sp_dat$Survey_Type == "Breeding Bird Atlas"
   is_lt         <- sp_dat$Survey_Type == "Linear transect"
   is_special    <- sp_dat$Survey_Type %in% special_keep
-  is_stationary <- is_pc_aru | is_bba
-  
+  is_stationary <- is_pc_aru | is_bbs | is_bba
+
   n_pc_aru <- sum(is_pc_aru)
+  n_bbs    <- sum(is_bbs)
   n_bba    <- sum(is_bba)
   n_lt     <- sum(is_lt)
+
+  # BBS indicator: 1 on BBS rows, 0 elsewhere (built here from Survey_Type, so it
+  # always matches the final row set). The effect_BBS term is added only when
+  # BBS rows exist (sections 10 and 11).
+  sp_dat$BBS <- as.numeric(is_bbs)
   
   if (n_pc_aru == 0) {
     stop("fit_PC_ARU_CL(): no Point_Count/ARU rows to fit.")
   }
-  if (any(!(is_pc_aru | is_bba | is_lt | is_special))) {
-    bad <- sort(unique(sp_dat$Survey_Type[!(is_pc_aru | is_bba | is_lt | is_special)]))
+  if (any(!(is_pc_aru | is_bbs | is_bba | is_lt | is_special))) {
+    bad <- sort(unique(sp_dat$Survey_Type[!(is_pc_aru | is_bbs | is_bba | is_lt | is_special)]))
     stop("fit_PC_ARU_CL(): rows with unrecognised Survey_Type (",
          paste(bad, collapse = ", "),
-         "). Expected Point_Count, ARU, Breeding Bird Atlas, Linear transect, ",
+         "). Expected Point_Count, ARU, BBS, Breeding Bird Atlas, Linear transect, ",
          "or a declared special_survey_types value.")
   }
   
@@ -1842,8 +1908,8 @@ fit_PC_ARU_CL <- function(
   # latent predictor (section 12); protocols differ only in their intercept and
   # effort terms.
   message(
-    "  sample sizes: ", n_pc_aru + n_bba, " stationary (",
-    n_pc_aru, " PC/ARU + ", n_bba, " BBA)",
+    "  sample sizes: ", n_pc_aru + n_bbs + n_bba, " stationary (",
+    n_pc_aru, " PC/ARU + ", n_bbs, " BBS + ", n_bba, " BBA)",
     if (n_lt > 0) paste0(" + ", n_lt, " LT") else "",
     ""
   )
@@ -2170,7 +2236,22 @@ fit_PC_ARU_CL <- function(
     
     "TOD_global(main = Hours_After_Reference, model = TOD_spde) + ",
     "DOY_global(main = days_midpoint, model = DOY_spde)",
-    
+
+    # BBS intercept, only when BBS rows exist. No effort term: every BBS stop is
+    # 3 minutes.
+    if (n_bbs > 0) {
+      paste0(
+        " + effect_BBS(
+               1,
+               model = 'linear',
+               mean.linear = 0,
+               prec.linear = ", 1 / (bbs_prior_sd^2), "
+             )"
+      )
+    } else {
+      ""
+    },
+
     # BBA (stationary checklist) intercept + log-duration effort coefficient,
     # defined ONLY when BBA rows exist -- i.e. iff those terms enter a predictor
     # below -- so no component is ever left referenced by zero likelihoods. The
@@ -2308,10 +2389,12 @@ fit_PC_ARU_CL <- function(
   )
   
   # ONE predictor over all rows. Each protocol/effort term is gated by its own
-  # indicator (ARU_*, BBA/SC, LT), so it is exactly zero on rows of the other
+  # indicator (ARU_*, BBS, BBA/SC, LT), so it is exactly zero on rows of the other
   # protocols; every survey type therefore shares this single mean structure.
   # Terms for an absent protocol are dropped entirely so no zero-weight projector
   # is built for a component with no active rows.
+  bbs_terms <- if (n_bbs > 0) " +\n      BBS * effect_BBS" else ""
+
   bba_terms <- if (n_bba > 0) {
     " +
       SC  * effect_SC +
@@ -2352,6 +2435,7 @@ fit_PC_ARU_CL <- function(
       ARU_3min * effect_ARU_3min +
       ARU_5min * effect_ARU_5min",
     aru_bcr_term,
+    bbs_terms,
     bba_terms,
     lt_terms,
     special_terms
@@ -2485,6 +2569,7 @@ fit_PC_ARU_CL <- function(
   fit$lt_log_distance_prior  <- c(mean = LT_log_distance_prior_mean,
                                   sd   = LT_log_distance_prior_sd)
   fit$aru_prior_sd       <- aru_prior_sd   # shared SD for the ARU_1min/3min/5min contrasts
+  fit$bbs_prior_sd       <- bbs_prior_sd   # SD of the effect_BBS prior
   fit$use_aru_bcr        <- use_aru_bcr    # BCR-specific ARU adjustment fitted?
   fit$aru_bcr_levels     <- aru_bcr_index$aru_bcr_levels   # BCR label for each aru_bcr level
   fit$prior_aru_bcr_pcprec <- prior_aru_bcr_pcprec
@@ -2495,8 +2580,9 @@ fit_PC_ARU_CL <- function(
   # observation counts (data composition, not a family split).
   fit$family            <- family
   fit$link              <- if (family == "binomial") "cloglog" else "log"
-  fit$n_stationary_obs  <- n_pc_aru + n_bba
+  fit$n_stationary_obs  <- n_pc_aru + n_bbs + n_bba
   fit$n_pc_aru_obs      <- n_pc_aru
+  fit$n_bbs_obs         <- n_bbs            # 0 = no effect_BBS term
   fit$n_bba_obs         <- n_bba
   fit$n_lt_obs          <- n_lt
 

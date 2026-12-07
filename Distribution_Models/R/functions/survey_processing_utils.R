@@ -7,7 +7,10 @@
 # Contents, in the order the pipeline uses them:
 #
 #   1. Survey metadata        infer_survey_type_OBBA3_PC, infer_survey_type_OBBA3_CL,
-#                             make_datetime_from_frac_hours, make_survey_id   (02)
+#                             make_survey_date, match_column_types,
+#                             find_nearby_survey_pairs,
+#                             species_jaccard, make_datetime_from_frac_hours,
+#                             make_survey_id   (02)
 #   2. Count tables           build_count_matrix (02), as_counts_tbl (06)
 #   3. Site identifiers       add_site_ids (07a, 07b)
 #   4. Spatial aggregation    build_pixel_polygon_index (06)
@@ -55,20 +58,38 @@ ARU_TEXT_PATTERN <- paste0(
   grepl(ARU_TEXT_PATTERN, txt, perl = TRUE)
 }
 
-# Standardized OBBA3 point-count survey type: "Point_Count" by default, recoded
-# from EffortMeasurement1 ("Special", "SWIFT", "ARU_*"), and "ARU" wherever the
-# text fields show ARU evidence.
+# Standardized OBBA3 point-count survey type.
+#
+# In the OBBA3 point-count download, EffortMeasurement1 records HOW the count
+# was made, so it decides the type wherever it holds a known code (Dec 2026
+# values, counts are surveys):
+#   IN_PERSON (64,683)                         -> "Point_Count"
+#   ARU_SM4, ARU_UNKNOWN, ARU_BAR_LT,
+#   ARU_SM_MINI, ARU_SM_UNKN (14,304)          -> "ARU"   (any code starting ARU_)
+#   ZOOMH2N, ZOOM_H2N (195; handheld recorder)  -> "ARU"   (any code starting ZOOM)
+#   Special (14,222), SWIFT (155)              -> kept as labels; 06 drops them
+# The free-text ARU keyword search (.has_aru_evidence) is used ONLY when
+# EffortMeasurement1 is missing or holds an unrecognized code. Before Dec 2026
+# the keyword search overrode everything, which mislabelled in-person counts
+# whose remarks mention e.g. "audio" as ARU, and missed the ZOOM recorders.
 infer_survey_type_OBBA3_PC <- function(Remarks, Remarks2, EffortMeasurement1, SurveyAreaIdentifier) {
   
-  em1_trim <- trimws(.to_utf8_chr(EffortMeasurement1))
-  out <- rep("Point_Count", length(em1_trim))
+  em1 <- trimws(.to_utf8_chr(EffortMeasurement1))
   
-  out[em1_trim %in% c("Special")]                <- "Special"
-  out[em1_trim %in% c("SWIFT")]                  <- "SWIFT"
-  out[em1_trim %in% c("IN_PERSON")]              <- "Point_Count"
-  out[em1_trim %in% c("ARU_SM4", "ARU_UNKNOWN")] <- "ARU"
+  is_in_person <- em1 == "IN_PERSON"
+  is_recorder  <- grepl("^ARU_", em1) | grepl("^ZOOM", em1)
+  is_special   <- em1 == "Special"
+  is_swift     <- em1 == "SWIFT"
+  has_method_code <- is_in_person | is_recorder | is_special | is_swift
   
-  out[.has_aru_evidence(Remarks, Remarks2, EffortMeasurement1, SurveyAreaIdentifier)] <- "ARU"
+  out <- rep("Point_Count", length(em1))
+  out[is_recorder] <- "ARU"
+  out[is_special]  <- "Special"
+  out[is_swift]    <- "SWIFT"
+  
+  # Fall back on the keyword search only where EffortMeasurement1 says nothing.
+  has_text_evidence <- .has_aru_evidence(Remarks, Remarks2, EffortMeasurement1, SurveyAreaIdentifier)
+  out[!has_method_code & has_text_evidence] <- "ARU"
   
   out
 }
@@ -85,6 +106,120 @@ infer_survey_type_OBBA3_CL <- function(Survey_Type,
   out
 }
 
+# Build a survey Date from whichever date fields a NatureCounts download has.
+# Uses ObservationDate where present and filled; any rows still missing a date
+# are filled from the separate year/month/day fields, trying
+# survey_year/survey_month/survey_day first, then
+# YearCollected/MonthCollected/DayCollected. Returns a Date vector (NA where no
+# field set gives a valid date; those rows are reported, not dropped).
+make_survey_date <- function(df) {
+  
+  survey_date <- rep(as.Date(NA), nrow(df))
+  
+  if ("ObservationDate" %in% names(df)) {
+    survey_date <- lubridate::ymd(df$ObservationDate, quiet = TRUE)
+  }
+  
+  ymd_field_sets <- list(
+    c("survey_year",   "survey_month",   "survey_day"),
+    c("YearCollected", "MonthCollected", "DayCollected")
+  )
+  
+  for (fields in ymd_field_sets) {
+    if (!all(fields %in% names(df))) next
+    rows_to_fill <- is.na(survey_date)
+    if (!any(rows_to_fill)) break
+    survey_date[rows_to_fill] <- lubridate::make_date(
+      year  = as.integer(df[[fields[1]]][rows_to_fill]),
+      month = as.integer(df[[fields[2]]][rows_to_fill]),
+      day   = as.integer(df[[fields[3]]][rows_to_fill])
+    )
+  }
+  
+  n_missing <- sum(is.na(survey_date))
+  if (n_missing > 0) {
+    warning(n_missing, " of ", nrow(df), " rows have no usable date fields.", call. = FALSE)
+  }
+  
+  survey_date
+}
+
+# Give the columns of `df` that also appear in the reference tables the same type
+# (character or numeric) as in the first reference table that has them, so
+# bind_rows() can combine them. Used in 02 for tables that do not come from the
+# standard atlas downloads (the coordinators' Excel file, BBS).
+match_column_types <- function(df, reference_tables) {
+  for (col in names(df)) {
+    for (reference in reference_tables) {
+      if (!col %in% names(reference)) next
+      if (is.character(reference[[col]]) && !is.character(df[[col]])) {
+        df[[col]] <- as.character(df[[col]])
+      } else if (is.numeric(reference[[col]]) && !is.numeric(df[[col]])) {
+        df[[col]] <- as.numeric(df[[col]])
+      }
+      break
+    }
+  }
+  df
+}
+
+# Pairs of surveys on the same date that lie within max_dist_m metres AND start
+# within max_time_min minutes of each other. Used to find the same survey
+# stored more than once (02).
+#
+# surveys        data.frame with Latitude, Longitude (WGS84) and Date_Time
+# crs_projected  a projected CRS in KILOMETRES (the study CRS, crs_aea_km)
+# Returns a data.frame with one row per pair: a, b (row indices into
+# `surveys`, a < b), dist_m and time_diff_min. Surveys are only compared within
+# the same calendar date of Date_Time, so pairs either side of midnight are
+# not found.
+find_nearby_survey_pairs <- function(surveys, max_dist_m, max_time_min, crs_projected) {
+  
+  surveys_sf <- sf::st_as_sf(surveys, coords = c("Longitude", "Latitude"), crs = 4326) %>%
+    sf::st_transform(crs_projected)
+  
+  # Neighbours within the distance limit, searched one date at a time.
+  rows_by_date <- split(seq_len(nrow(surveys)), as.Date(surveys$Date_Time))
+  pair_a <- integer(0)
+  pair_b <- integer(0)
+  for (rows_today in rows_by_date) {
+    if (length(rows_today) < 2) next
+    neighbours <- sf::st_is_within_distance(surveys_sf[rows_today, ], surveys_sf[rows_today, ],
+                                            dist = max_dist_m / 1000)   # CRS is in km
+    # Expand the neighbour list into (a, b) pairs; keep each pair once (a < b),
+    # which also drops each survey's match with itself.
+    a <- rep(rows_today, lengths(neighbours))
+    b <- rows_today[unlist(neighbours)]
+    keep <- a < b
+    pair_a <- c(pair_a, a[keep])
+    pair_b <- c(pair_b, b[keep])
+  }
+  
+  pairs <- data.frame(a = pair_a, b = pair_b, dist_m = numeric(length(pair_a)),
+                      time_diff_min = numeric(length(pair_a)))
+  if (nrow(pairs) == 0) return(pairs)
+  
+  pairs$dist_m <- 1000 * as.numeric(sf::st_distance(surveys_sf[pairs$a, ], surveys_sf[pairs$b, ],
+                                                    by_element = TRUE))
+  pairs$time_diff_min <- abs(as.numeric(difftime(surveys$Date_Time[pairs$a],
+                                                 surveys$Date_Time[pairs$b], units = "mins")))
+  pairs[pairs$time_diff_min <= max_time_min, ]
+}
+
+# Jaccard similarity of two species lists, for each pair of list elements:
+# shared species / species found in either. Two empty lists (both surveys
+# detected nothing) are identical, so they score 1.
+species_jaccard <- function(species_lists_a, species_lists_b) {
+  similarity <- rep(1, length(species_lists_a))
+  for (i in seq_along(species_lists_a)) {
+    n_union <- length(union(species_lists_a[[i]], species_lists_b[[i]]))
+    if (n_union > 0) {
+      similarity[i] <- length(intersect(species_lists_a[[i]], species_lists_b[[i]])) / n_union
+    }
+  }
+  similarity
+}
+
 # Convert a Date plus fractional hour value into a POSIXct datetime.
 make_datetime_from_frac_hours <- function(date_ymd, frac_hours, tz = "UTC") {
   stopifnot(inherits(date_ymd, "Date"))
@@ -93,14 +228,18 @@ make_datetime_from_frac_hours <- function(date_ymd, frac_hours, tz = "UTC") {
   as.POSIXct(date_ymd, tz = tz) + secs
 }
 
-# Create a deterministic survey ID from project, location, datetime, and survey type.
-make_survey_id <- function(project_name, lat, lon, date_time, survey_type,
+# Create a deterministic survey ID from source table, project, location,
+# datetime, and survey type. The source table is part of the ID so that the
+# same survey stored in two tables gets two IDs (and two rows in the survey
+# table) instead of being merged with its counts summed; 06 then keeps one copy.
+make_survey_id <- function(source_table, project_name, lat, lon, date_time, survey_type,
                            digits = 6) {
   
   lat_r <- round(as.numeric(lat), digits)
   lon_r <- round(as.numeric(lon), digits)
   
   paste(
+    source_table,
     project_name,
     lat_r,
     lon_r,

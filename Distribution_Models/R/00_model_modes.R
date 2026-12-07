@@ -12,7 +12,8 @@
 #   fit_function      -> NAME of the fit function (resolved with match.fun() in 07,
 #                        so this file does not need the fit functions loaded)
 #   survey_types      -> survey types kept per species
-#   survey_durations  -> allowed PC/ARU durations (checklists/special exempt)
+#   survey_durations  -> allowed PC/ARU durations (checklists/special/BBS exempt;
+#                        BBS stops are fixed at 3 min by 06)
 #   include_site / include_square -> the two structural iid switches
 #   special_*         -> SS modes only (see below)
 # ============================================================
@@ -66,13 +67,17 @@ SPECIAL_SHARE_DOY <- FALSE
 # ------------------------------------------------------------
 # Modes
 # ------------------------------------------------------------
+# "BBS" (Breeding Bird Survey 3-min stops) is in every mode. It gets its own
+# intercept (effect_BBS, a contrast against the 5-min point count) in both
+# fit_PC_ARU() and fit_PC_ARU_CL(); delete it from a mode's survey_types to
+# fit that mode without BBS.
 mode_settings <- list(
 
   # ---- Point counts + ARUs (1, 3, 5 min) ----
   PC_ARU = list(
     model_name       = "PC_ARU",
     fit_function     = "fit_PC_ARU",
-    survey_types     = c("Point_Count", "ARU"),
+    survey_types     = c("Point_Count", "ARU", "BBS"),
     survey_durations = c(1, 3, 5),
     include_site     = TRUE,
     include_square   = TRUE
@@ -84,7 +89,7 @@ mode_settings <- list(
   PC_ARU_CL = list(
     model_name       = "PC_ARU_CL",
     fit_function     = "fit_PC_ARU_CL",
-    survey_types     = c("Point_Count", "ARU",
+    survey_types     = c("Point_Count", "ARU", "BBS",
                          "Breeding Bird Atlas", "Linear transect"),
     survey_durations = c(1, 3, 5),
     include_site     = TRUE,
@@ -95,7 +100,7 @@ mode_settings <- list(
   PC_ARU_SS = list(
     model_name           = "PC_ARU_SS",
     fit_function         = "fit_PC_ARU_CL",
-    survey_types         = c("Point_Count", "ARU",
+    survey_types         = c("Point_Count", "ARU", "BBS",
                              MODEL_SPECIAL_SURVEY_TYPES),
     survey_durations     = c(1, 3, 5),
     include_site         = TRUE,
@@ -110,7 +115,7 @@ mode_settings <- list(
   PC_ARU_CL_SS = list(
     model_name           = "PC_ARU_CL_SS",
     fit_function         = "fit_PC_ARU_CL",
-    survey_types         = c("Point_Count", "ARU",
+    survey_types         = c("Point_Count", "ARU", "BBS",
                              "Breeding Bird Atlas", "Linear transect",
                              MODEL_SPECIAL_SURVEY_TYPES),
     survey_durations     = c(1, 3, 5),

@@ -35,8 +35,8 @@ bcr_tolerance_km      <- 0.025
 # Load full-resolution boundary data
 # ------------------------------------------------------------
 
-# Check every raw input in ONTARIO_ATLAS_DATA up front (not just the BCR layer
-# used here), so a misplaced data folder stops the workflow at its first step.
+# Check every raw input (both data roots) up front, not just the BCR layer
+# used here, so a misplaced data folder stops the workflow at its first step.
 inputs <- require_inputs()
 
 bcr_raw <- st_read(inputs$bcr, quiet = TRUE) %>%

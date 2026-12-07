@@ -1,6 +1,6 @@
 # Extract habitat covariates for three-atlas PObs analysis #
 # Author: Sarah Mueller
-# Last updated: Nov 19, 2026
+# Last updated: Dec 2, 2026
 
 # Run script 1 first #
 
@@ -120,19 +120,21 @@ for(i in seq_len(nrow(atlas_squares))){
 prop_df <- bind_rows(result_list) %>%
   arrange(square_id, lc_year, value)
 
-# join to proportions dataframe
+# summarize proportions by super-simplified classes (sum the proportions of 
+# the component values within each square x year)
 class_props <- prop_df %>%
   left_join(class_keys, by = "value") %>%
   # combine proportions for simplified classes (sum proportions of component classes)
-  group_by(square_id, lc_year, simplified_class, year_total_area) %>%
-  summarize(simplified_prop = sum(prop)) %>%
-  arrange(square_id, lc_year, simplified_class)
+  group_by(square_id, lc_year, extra_simple, year_total_area) %>%
+  summarize(simplified_prop = sum(prop),
+            .groups = "drop") %>%
+  arrange(square_id, lc_year, extra_simple)
 
 # pivot wider so that each class proportion is a column, one row per square per Atlas period
 prop_wide <- class_props %>%
   # add a column with classes reformatted as variable names
-  mutate(variable_name = str_to_lower(str_replace_all(simplified_class,
-                                                      " ",
+  mutate(variable_name = str_to_lower(str_replace_all(extra_simple,
+                                                      " |, ",
                                                       "_"))) %>%
   pivot_wider(id_cols = c(square_id, lc_year, year_total_area),
               names_from = variable_name,

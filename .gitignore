@@ -49,3 +49,17 @@ po/*~
 
 # RStudio Connect folder
 rsconnect/
+
+# Personal working copies
+Change_Chapter/R/11_community_richness_and_change - Copy.R
+Change_Chapter/R/12_community_turnover_at_points - Copy.R
+
+# Local Square_PObs workspace
+/Square_PObs/scripts/Ontario_Atlas.code-workspace
+
+# Script outputs
+/output/
+
+# Data tables
+*.csv
+*.xlsx

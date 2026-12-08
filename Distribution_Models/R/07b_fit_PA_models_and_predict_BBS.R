@@ -1,10 +1,38 @@
 # ============================================================
-# 07a_fit_models_and_predict.R
+# 07b_fit_PA_models_and_predict.R
 #
-# Fit joint OBBA2/OBBA3 INLA/inlabru models for selected species and generate
-# prediction products on the full 1-km grids. The `survey_set` switch selects a
-# mode from mode_settings (defined in R/00_model_modes.R, shared with 06);
-# everything else is shared.
+# PRESENCE/ABSENCE version of 07a_fit_models_and_predict.R. Same modes, data,
+# meshes, priors, model structure and outputs as 07a, but every survey is reduced
+# to detected (1) / not detected (0) and fitted as Bernoulli with a cloglog
+# link. The predicted surface is the PROBABILITY OF DETECTING the species on one
+# survey of the prediction protocol (see "Prediction survey type" below).
+#
+# Why cloglog: if counts were Poisson(lambda), P(y > 0) = 1 - exp(-lambda), so
+# cloglog(p) = log(lambda). The linear predictor therefore stays log detection
+# intensity, and every component (abundance/change fields, ARU contrasts, effort
+# slopes, special-survey intercepts) and every prior keeps its 07a meaning.
+#
+# Differences from 07a (search for "PA:" to find each one):
+#   - model_name gets a "_PA" suffix, so outputs never overwrite 07a's.
+#   - count is reduced to 0/1 after the special-survey row selection (6.2c);
+#     the original count is kept as count_raw for summaries.
+#   - error family is always "binomial" (no NB gate, no fallback).
+#   - predictions are probabilities (1 - exp(-exp(eta))).
+#   - the lognormal variance correction is replaced by Gauss-Hermite
+#     integration over the omitted iid variance (marginalize_cloglog_iid()).
+#   - the open-water correction thins detection intensity, not probability:
+#     p_land = 1 - (1 - p)^(1 - open_water).
+#
+# Sample size: identical to 07a (modelability already uses count > 0).
+#
+# Modes differ only in:
+#   model_name    -> output folder names
+#   survey_types  -> which survey types are kept per species
+#   fit_function  -> fit_PC_ARU()    (point counts + ARUs; site + square iid)
+#                    fit_PC_ARU_CL() (adds BBA + linear-transect checklists
+#                                     and/or special-survey intercepts)
+#   special_*     -> special-survey types, thresholds and smooth sharing (SS modes)
+#   include_site / include_square -> the two structural iid switches (independent)
 #
 # Sample size: a species is fit iff it is detected in >= MIN_SQUARES_PER_ATLAS
 # squares within at least one atlas, counted on the rows this mode fits
@@ -20,26 +48,18 @@
 #   special_*     -> special-survey types, thresholds and smooth sharing (SS modes)
 #   include_site / include_square -> the two structural iid switches (independent)
 #
-# Error family is chosen per species from the pooled count distribution -- see
-# choose_stream_family() and the loop block in 6.3 -- and ONE family is shared
-# across all of a species' surveys. Negative binomial is used only where the
-# non-zero counts have a real tail; otherwise Poisson, stable on near-binary data.
-#
 # Prediction scale: the prediction formula omits the iid terms (kappa_diff,
-# site_iid; both fitted constr = TRUE), so raw exp(eta) is the GEOMETRIC mean over
-# squares/sites. An optional lognormal variance correction (vc_* below, off by
-# default) rescales to the arithmetic mean. Predictions are standardized to
-# optimal_TOD and days_midpoint = 0 -- a standardized index.
+# site_iid; both fitted constr = TRUE), so by default the mapped probability is
+# for the MEDIAN square/site. Setting vc_terms (6.9) integrates over those terms
+# instead, giving the probability averaged over squares/sites. Predictions are
+# standardized to the prediction survey's hour and days_midpoint = 0 -- a
+# standardized index.
 #
 # Prediction survey type: by default a 5-min point count. A species far more
 # detectable on a special survey is predicted for THAT protocol instead (see
 # choose_prediction_survey() and the pred_survey_* settings below). The choice
 # is saved as prediction_survey_type in the summaries and prediction files, so
 # figures can label the scale correctly.
-#
-# Companion scripts: 07b_fit_PA_models_and_predict.R fits the same models to
-# presence/absence data (probability of detection); 07c_fit_models_to_shared_
-# footprint.R is the paired point-count change analysis used as a sanity check.
 #
 # Outputs (model_output/):
 #   predictions_<model_name>/<species>_1km.rds
@@ -81,20 +101,15 @@ include_aru_bcr    <- TRUE
 # Additional settings that could be modified
 # ============================================================
 
-rerun_predictions  <- FALSE
+rerun_predictions  <- TRUE
 n_prediction_draws <- 500
 prediction_seed    <- 0
 
 # Optional: restrict to a subset for testing, e.g. c("Redhead", "Ruddy Duck")
 # (NULL = run all).
-species_test <- c("Palm Warbler","Eastern Screech-Owl",
-                  "Eastern Whip-poor-will","Common Nighthawk",
-                  "Great Gray Owl","Boreal Owl",
-                  "Great Blue Heron","Least Bittern",
-                  "Sora","Olive-sided Flycatcher",
-                  "Canada Goose","Red-winged Blackbird")
-
-species_test <- c("Palm Warbler","Olive-sided Flycatcher","Winter Wren","Tufted Titmouse","Trumpeter Swan","Brewer's Blackbird","Upland Sandpiper","Peregrine Falcon")
+species_test <- c("Palm Warbler",             # To check safe date filtering & breeding codes
+                  "Ring-billed Gull",         # To check safe date filtering & breeding codes
+                  "Evening Grosbeak")         # To see if BBS pulls 
 
 # ---- Survey type used for prediction (see choose_prediction_survey()) ----
 # Only matters in modes with special surveys (fit_PC_ARU_CL with
@@ -127,7 +142,7 @@ pred_survey_method    <- "approximate"
 
 stopifnot(survey_set %in% names(mode_settings))
 mode       <- mode_settings[[survey_set]]
-model_name <- mode$model_name
+model_name <- paste0(mode$model_name, "_PA")   # PA: separate output folders
 fit_model  <- match.fun(mode$fit_function)
 
 message("Mode: ", survey_set, "  ->  model_name = ", model_name)
@@ -136,34 +151,18 @@ message("Mode: ", survey_set, "  ->  model_name = ", model_name)
 # 1. Global configuration
 # ============================================================
 
+# PA: one observation model for every species -- Bernoulli with a cloglog link
+# (no negative-binomial gate; Bernoulli data carry no overdispersion to model).
+error_family <- "binomial"
+link         <- "cloglog"
+
 # What the predicted surfaces are. Saved in every prediction file and summary
-# so 08 and 09 label and process the outputs correctly (07b writes
-# "probability").
-response_scale <- "expected_count"   # mu = exp(eta)
+# so 08 and 09 label and process the outputs correctly (07a writes
+# "expected_count").
+response_scale <- "probability"   # mu = 1 - exp(-exp(eta))
 
-# Negative-binomial gate (see choose_stream_family()), applied to each species'
-# pooled counts. A species is fit as nbinomial only when it has >=
-# nb_min_positive positive counts AND >= nb_min_tail_n of them >= nb_tail_value
-# -- i.e. a genuine non-zero tail with which to estimate overdispersion.
-# Otherwise Poisson (the NB size is unidentified on near-binary counts and
-# destabilises the fit).
-
-nb_min_positive <- 50
-nb_tail_value   <- 5
-nb_min_tail_n   <- 10
-
-# Decide the shared error family from a species' pooled count distribution.
-choose_stream_family <- function(count,
-                                 min_positive = 50,
-                                 tail_value   = 10,
-                                 min_tail_n   = 10) {
-  y_pos <- count[is.finite(count) & count > 0]
-  if (length(y_pos) >= min_positive && sum(y_pos >= tail_value) >= min_tail_n) {
-    "nbinomial"
-  } else {
-    "poisson"
-  }
-}
+# PA: Gauss-Hermite nodes for integrating over omitted iid variance (6.9).
+n_gauss_hermite_nodes <- 20
 
 # Candidate fixed-effect covariates. Species-specific filtering below drops any
 # absent from the data or with no variation after filtering.
@@ -193,6 +192,10 @@ priors_list <- list(
   
   # BCR-specific ARU adjustment (iid over BCRs with ARU data, sum-to-zero).
   prior_aru_bcr_pcprec = c(0.5, 0.1), # P(sigma_ARU_BCR > 0.5) = 0.1
+
+  # BBS protocol effect (effect_BBS: 3-min BBS stop vs 5-min point count).
+  # Gaussian prior, mean 0 on the log link; same width as the ARU contrasts.
+  bbs_prior_sd = log(5) / 2,
   
   # Time-of-day smooth: FIXED range + estimated sigma.
   fixed_TOD_range = 4.5,
@@ -416,22 +419,15 @@ for (i in seq_len(nrow(species_all))) {
   }
   
   
-  # ---- 6.3 Error family from the count distribution ----
-  # ONE error family is shared across all of a species' surveys, so it is chosen
-  # from the pooled count distribution (every retained row, LT included). NB
-  # overdispersion is estimable only where the non-zero counts have a real tail
-  # (choose_stream_family); near-binary or sparse data fall back to Poisson.
-  shared_family <- choose_stream_family(
-    sp_dat$count,
-    min_positive = nb_min_positive,
-    tail_value   = nb_tail_value,
-    min_tail_n   = nb_min_tail_n
-  )
-  
-  family_args  <- list(family = shared_family)
-  stat_arg     <- "family"
-  error_family <- shared_family
-  
+  # ---- 6.2c PA: reduce counts to detected / not detected ----
+  # Done after the special-survey row selection, which (like modelability)
+  # depends only on count > 0 and so is unaffected. count_raw keeps the original
+  # counts for the saved records and the square summary (6.12).
+  sp_dat$count_raw <- sp_dat$count
+  sp_dat$count     <- as.numeric(sp_dat$count > 0)
+
+  # ---- 6.3 PA: error family is fixed (binomial, cloglog; see section 1) ----
+
   # ---- Sample-size gate ----
   # Modelable iff detected in >= MIN_SQUARES_PER_ATLAS squares within at least
   # one atlas, on exactly the rows this mode fits (no detection-count threshold).
@@ -481,11 +477,13 @@ for (i in seq_len(nrow(species_all))) {
       min_squares_per_atlas = MIN_SQUARES_PER_ATLAS,
       sp_safe_dates = sp_safe_dates,
       pred_doy      = pred_doy,
-      survey_counts = sp_dat %>% st_drop_geometry() %>% select(survey_id, count, site_id),
+      # PA: count is the 0/1 response the model sees; count_raw the original.
+      survey_counts = sp_dat %>% st_drop_geometry() %>% select(survey_id, count, count_raw, site_id),
       sp_det_summary = sp_det_summary,
       sp_special_summary = sp_special_summary,
       special_report = special_report,     # per-type n_det_squares / threshold / kept
       error_family  = error_family,
+      link          = link,
       response_scale = response_scale      # read by 09 for honeycomb-only species
     ),
     dat_path
@@ -552,9 +550,9 @@ for (i in seq_len(nrow(species_all))) {
   # ---- 6.7 Fit model ----
   start_model <- Sys.time()
   
-  # Shared arguments; the family arg comes from the decision in 6.3 and is
-  # appended via family_args in the do.call below.
+  # Shared arguments. PA: family is always binomial (cloglog link).
   fit_args <- list(
+    family     = error_family,
     sp_dat     = sp_dat,
     mesh_abund = mesh_abund,
     mesh_chg   = mesh_chg,
@@ -583,7 +581,9 @@ for (i in seq_len(nrow(species_all))) {
     include_square = mode$include_square,
     
     include_aru_bcr      = include_aru_bcr,
-    prior_aru_bcr_pcprec = priors_list$prior_aru_bcr_pcprec
+    prior_aru_bcr_pcprec = priors_list$prior_aru_bcr_pcprec,
+
+    bbs_prior_sd = priors_list$bbs_prior_sd
   )
   
   # Mode-specific extras: checklist effort priors (fit_PC_ARU_CL only) and the
@@ -609,31 +609,15 @@ for (i in seq_len(nrow(species_all))) {
     mode_extra_args[names(mode_extra_args) %in% names(formals(fit_model))]
   )
   
-  mod <- try(do.call(fit_model, c(fit_args, family_args)), silent = TRUE)
-  
-  # Fallback: a chosen nbinomial family that fails to fit -> retry once with
-  # Poisson (rare, since nbinomial is only chosen when the tail supports it).
-  if ((inherits(mod, "try-error") || is.null(mod)) &&
-      identical(family_args[[stat_arg]], "nbinomial")) {
-    message("  nbinomial fit failed for ", sp_name, "; retrying with Poisson.")
-    print(mod)
-    family_args[[stat_arg]] <- "poisson"
-    mod <- try(do.call(fit_model, c(fit_args, family_args)), silent = TRUE)
-  }
-  
+  mod <- try(do.call(fit_model, fit_args), silent = TRUE)
+
+  # PA: no family fallback exists; a failed fit skips the species.
   if (inherits(mod, "try-error") || is.null(mod)) {
     message("Model failed for ", sp_name, "; skipping this species.")
     print(mod)
     next
   }
-  
-  # Family actually used (after any fallback). Saved as stationary_family_used.
-  stationary_family_used <- family_args[[stat_arg]]
-  family_fallback        <- !identical(stationary_family_used, shared_family)
-  if (family_fallback) {
-    message("  -> fit succeeded with Poisson error (nbinomial fallback).")
-  }
-  
+
   end_model   <- Sys.time()
   fit_minutes <- round(as.numeric(end_model - start_model, units = "mins"), 1)
   
@@ -704,14 +688,14 @@ for (i in seq_len(nrow(species_all))) {
   message("  reference hour = ", round(optimal_TOD, 2),
           " (", optimal_TOD_src, "; empirical peak was ",
           round(optimal_TOD_empirical, 2), ")")
-  
+
   # ---- 6.7d Survey type used for prediction ----
   # Point count by default; a special protocol when an a priori override names
   # it, or when the fitted contrast shows it is much more detectable at a fixed
   # location (choose_prediction_survey()). The prediction grid is built here
   # because one of its rows is the template for the contrast draws.
   pred_grid <- make_pred_grid(grid_OBBA2, grid_OBBA3)
-  
+
   prediction_survey <- choose_prediction_survey(
     mod          = mod,
     sp_english   = sp_name,
@@ -725,19 +709,21 @@ for (i in seq_len(nrow(species_all))) {
     n_draws      = n_prediction_draws,
     seed         = prediction_seed
   )
-  
+
   if (!is.null(prediction_survey$contrasts)) {
     print(prediction_survey$contrasts)
   }
   message("  prediction survey = ", prediction_survey$survey_type,
           " (", prediction_survey$source, ")")
-  
+
   model_summaries[[sp_name]] <- list(
     sp_name          = sp_name,
     sp_code          = sp_code,
-    error_family           = error_family,             # chosen error family
-    stationary_family_used = stationary_family_used,   # after any fallback
-    family_fallback        = family_fallback,
+    # PA: family fields kept so downstream readers of 07a summaries still work.
+    error_family           = error_family,
+    stationary_family_used = error_family,
+    family_fallback        = FALSE,
+    link                   = link,
     priors           = priors_list,
     int_strategy     = int_strategy,
     strategy         = strategy,
@@ -756,14 +742,14 @@ for (i in seq_len(nrow(species_all))) {
     optimal_TOD_fitted    = optimal_TOD_fitted,
     optimal_TOD_source    = optimal_TOD_src,
     hours_supported       = hours_supported,
-    
+
     response_scale         = response_scale,   # expected_count or probability
     prediction_survey_type = prediction_survey$survey_type,   # scale of the maps
     prediction_survey      = prediction_survey,   # full record, incl. contrasts
     
     use_aru_bcr           = isTRUE(mod$use_aru_bcr),
     summary_aru_bcr       = aru_bcr_summary(mod),   # per-BCR ARU deviation (log scale)
-    
+
     tod_fixed_range       = mod$tod_fixed_range,
     tod_knot_gap          = mod$tod_knot_gap,
     fit_minutes           = fit_minutes,
@@ -776,52 +762,71 @@ for (i in seq_len(nrow(species_all))) {
   # Standardized to the prediction survey chosen in 6.7d (point count: at
   # optimal_TOD; special survey: its own intercept, at its own typical hour if
   # it shares the TOD smooth), days_midpoint = 0, with kappa_diff and site_iid
-  # omitted from pred_formula -> exp(eta) is a geometric mean (6.9 optionally
-  # rescales to the arithmetic mean).
+  # omitted from pred_formula -> 1 - exp(-exp(eta)) is the probability for the
+  # median square/site (6.9 optionally averages over squares/sites instead).
   start_prediction <- Sys.time()
   message("Generating predictions for full 1-km grid (",
           prediction_survey$survey_type, " scale)")
-  
+
   pred_formula <- make_pred_formula_multiatlas(
     cov_df         = cov_df_sp,
     special_effect = prediction_survey$effect_name,
     include_TOD    = prediction_survey$include_TOD,
     include_DOY    = prediction_survey$include_DOY
   )
-  
+
   pred_grid <- pred_grid %>%
     mutate(Hours_After_Reference = prediction_survey$Hours_After_Reference,
            days_midpoint         = prediction_survey$days_midpoint)
   
+  # PA: probabilities, not counts.
   preds <- predict_all_pixels(
     mod = mod, pred_grid = pred_grid, pred_formula = pred_formula,
-    n.samples = n_prediction_draws, seed = prediction_seed
+    n.samples = n_prediction_draws, seed = prediction_seed, link = link
   )
-  
-  # ---- 6.9 Optional lognormal variance correction ----
-  # Off when vc_terms is empty (factor = 1; geometric scale). 09 separately
-  # integrates the omitted iid variance for its probability-of-observation maps.
-  vc_terms        <- character(0)   # iid terms to reinstate, e.g. c("kappa_diff", "site_iid")
-  vc_propagate    <- FALSE          # propagate variance uncertainty draw-by-draw
-  vc_cap_quantile <- 0.99           # cap sampled variances at this quantile
-  
-  vc <- make_lognormal_correction(
-    mod = mod, terms = vc_terms, propagate = vc_propagate,
-    n_draws = n_prediction_draws, cap_quantile = vc_cap_quantile
+
+  # ---- 6.9 PA: optional integration over the omitted iid terms ----
+  # The lognormal factor exp(sigma^2 / 2) is specific to the log link and does
+  # NOT apply here. With vc_terms empty (default, as in 07a) the maps are the
+  # probability for the median square/site. Naming terms integrates over their
+  # summed variance (posterior median, plug-in) by Gauss-Hermite quadrature,
+  # giving the probability averaged over squares/sites.
+  vc_terms <- character(0)   # e.g. c("kappa_diff", "site_iid")
+
+  sigma2_iid <- 0
+  for (term in vc_terms) {
+    sigma2_iid <- sigma2_iid + get_var(mod$summary.hyperpar, term)
+  }
+
+  if (sigma2_iid > 0) {
+    idx2 <- which(pred_grid$Atlas == "OBBA2")
+    idx3 <- which(pred_grid$Atlas == "OBBA3")
+    preds$mu2 <- marginalize_cloglog_iid(eta     = preds$eta[idx2, , drop = FALSE],
+                                         sigma2  = sigma2_iid,
+                                         n_nodes = n_gauss_hermite_nodes)
+    preds$mu3 <- marginalize_cloglog_iid(eta     = preds$eta[idx3, , drop = FALSE],
+                                         sigma2  = sigma2_iid,
+                                         n_nodes = n_gauss_hermite_nodes)
+  }
+
+  vc_record <- list(
+    method     = "Gauss-Hermite integration over omitted iid terms (cloglog)",
+    terms      = vc_terms,
+    sigma2_iid = sigma2_iid,   # summed posterior-median variance; 0 = not applied
+    n_nodes    = n_gauss_hermite_nodes,
+    scale      = if (sigma2_iid > 0) "averaged over squares/sites" else "median square/site"
   )
-  message("  ", describe_lognormal_correction(vc))
-  
-  preds$mu2 <- apply_lognormal_correction(preds$mu2, vc$factor)
-  preds$mu3 <- apply_lognormal_correction(preds$mu3, vc$factor)
-  
-  # Stored without the per-draw factor vector; factor_summary keeps its quantiles.
-  vc_record <- vc[setdiff(names(vc), "factor")]
+  message("  iid integration: ", vc_record$scale,
+          " (sigma2 = ", round(sigma2_iid, 3), ")")
   model_summaries[[sp_name]]$variance_correction <- vc_record
   save_atomic(model_summaries, model_summaries_path)
-  
-  # ---- 6.10 Terrestrial open-water correction ----
-  preds$mu2_Corrected_for_Water <- preds$mu2 * (1 - grid_OBBA2$open_water)
-  preds$mu3_Corrected_for_Water <- preds$mu3 * (1 - grid_OBBA3$open_water)
+
+  # ---- 6.10 PA: terrestrial open-water correction ----
+  # Detection intensity is thinned by the land fraction f = 1 - open_water:
+  # 1 - exp(-lambda * f) = 1 - (1 - p)^f. (Exact for the median-site surface;
+  # a close approximation once 6.9 has integrated over iid terms.)
+  preds$mu2_Corrected_for_Water <- 1 - (1 - preds$mu2)^(1 - grid_OBBA2$open_water)
+  preds$mu3_Corrected_for_Water <- 1 - (1 - preds$mu3)^(1 - grid_OBBA3$open_water)
   
   # ---- 6.11 Summarize pixel predictions and hex draws ----
   pred_summary <- summarize_predictions(preds$mu2, preds$mu3)
@@ -870,7 +875,7 @@ for (i in seq_len(nrow(species_all))) {
     group_by(Atlas, square_id) %>%
     summarise(
       n_surveys    = n(),
-      total_count  = sum(count),
+      total_count  = sum(count_raw),   # PA: original counts
       n_detections = sum(count > 0),
       BCR          = names(which.max(table(BCR))),
       .groups      = "drop"
@@ -885,9 +890,10 @@ for (i in seq_len(nrow(species_all))) {
       sp_square_summary = sp_square_summary,
       qualifying_atlases = qualifying_atlases,   # flag single-atlas qualifiers for change products
       
-      error_family           = error_family,             # chosen error family
-      stationary_family_used = stationary_family_used,   # after any fallback
-      family_fallback        = family_fallback,
+      error_family           = error_family,
+      stationary_family_used = error_family,
+      family_fallback        = FALSE,
+      link                   = link,   # mu = 1 - exp(-exp(eta)): probabilities
       priors       = priors_list,
       int_strategy = int_strategy,
       strategy     = strategy,
@@ -907,7 +913,7 @@ for (i in seq_len(nrow(species_all))) {
       prediction_seed    = prediction_seed,
       n_prediction_draws = n_prediction_draws,
       
-      # Scale metadata (factor is 1 when vc_terms is empty, i.e. geometric scale).
+      # Scale metadata (median square/site unless 6.9 integrated over iid terms).
       variance_correction = vc_record,
       
       # Predictions for terrestrial habitats.
@@ -933,4 +939,4 @@ for (i in seq_len(nrow(species_all))) {
   gc(verbose = FALSE)
 }
 
-message("\n07a_fit_models_and_predict.R complete  (mode: ", survey_set, ").")
+message("\n07b_fit_PA_models_and_predict.R complete  (mode: ", survey_set, ").")

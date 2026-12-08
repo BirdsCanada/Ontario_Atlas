@@ -77,9 +77,9 @@ source(file.path(paths$functions, "inla_model_utils.R"))   # get_var()
 # Output folder suffix of the 07a or 07b run to process (must match 08):
 #   07a (abundance):              e.g. "PC_ARU_CL_SS"
 #   07b (presence/absence):       e.g. "PC_ARU_CL_SS_PA"
-model_name <- "PC_ARU_CL_SS_PA"
+model_name <- "PC_ARU_CL_SS"
 
-# Zero predictions (pixel summaries and hex draws) in biological regions where
+# Zero predictions (pixel summaries and hex draws) in BCRs where
 # the species has no safe dates, using each prediction file's own sp_safe_dates.
 # Keep the same setting in 08 and 09 so page-3 numbers match the maps.
 TRIM_TO_SAFE_DATES <- TRUE
@@ -283,7 +283,7 @@ if (any(is.na(all_surveys$BCR))) {
           "change masking.")
 }
 
-# Pixel -> Biol_Region lookups for safe-date trimming (straight off 06's grids).
+# Pixel -> BCR lookups for safe-date trimming (straight off 06's grids).
 pixel_region_OBBA2 <- grid_region_lookup(dat$grid_OBBA2)
 pixel_region_OBBA3 <- grid_region_lookup(dat$grid_OBBA3)
 

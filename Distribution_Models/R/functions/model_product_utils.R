@@ -136,16 +136,18 @@ probability_to_lambda <- function(prob_rast) {
 
 
 # ------------------------------------------------------------
-# Extract a pixel_id -> Biol_Region lookup from one prediction grid.
+# Extract a pixel_id -> BCR lookup from one prediction grid. Safe dates are
+# defined per species within each BCR (06, section 6), so BCR is the region
+# key used to zero predictions where a species has no safe dates.
 #
 # grid        dat$grid_OBBA2 or dat$grid_OBBA3 (an sf carrying pixel_id, hex_id
-#             and Biol_Region, all written by 06).
-# region_col  Region-label column (default "Biol_Region").
+#             and BCR, all written by 06).
+# region_col  Region-label column on the grid (default "BCR").
 #
-# Returns a plain data.frame(pixel_id, hex_id, Biol_Region) -- no geometry, no
-# spatial ops. Fails loudly if the grid lacks 06's Biol_Region tagging.
+# Returns a plain data.frame(pixel_id, hex_id, BCR) -- no geometry, no spatial
+# ops. Fails loudly if the grid lacks 06's region tagging.
 # ------------------------------------------------------------
-grid_region_lookup <- function(grid, region_col = "Biol_Region") {
+grid_region_lookup <- function(grid, region_col = "BCR") {
   
   stopifnot(inherits(grid, "sf") || is.data.frame(grid))
   
@@ -161,7 +163,7 @@ grid_region_lookup <- function(grid, region_col = "Biol_Region") {
   data.frame(
     pixel_id    = g$pixel_id,
     hex_id      = g$hex_id,
-    Biol_Region = as.character(g[[region_col]]),
+    BCR         = as.character(g[[region_col]]),
     stringsAsFactors = FALSE
   )
 }
@@ -179,7 +181,7 @@ grid_region_lookup <- function(grid, region_col = "Biol_Region") {
 #                        (unmodified) table written by 06/07a/07b, which lists EVERY
 #                        region with NA windows where the species has no safe
 #                        dates -- so safety is judged by the window, not by the
-#                        mere presence of a Biol_Region row.
+#                        mere presence of a BCR row.
 # hex_no_safe_threshold  A hexagon is zeroed when this FRACTION (or more) of its
 #                        pixels fall in no-safe-date regions. 0.5 = majority
 #                        (default). Set 0 to zero a hex if ANY pixel is no-safe;
@@ -205,19 +207,25 @@ trim_predictions_to_safe_dates <- function(preds,
   # A region counts as "safe" for this species only if it has a DEFINED safe-date
   # window. preds$sp_safe_dates lists every region, with NA start/end where the
   # species has no safe dates -- those NA-window regions are exactly the ones to
-  # zero here, so select on the window, not merely on a non-NA Biol_Region label.
+  # zero here, so select on the window, not merely on a non-NA BCR label.
   if (is.null(safe_regions)) {
     ssd <- preds$sp_safe_dates
-    if (is.null(ssd) || !"Biol_Region" %in% names(ssd)) {
+    if (!is.null(ssd) && !"BCR" %in% names(ssd) && "Biol_Region" %in% names(ssd)) {
+      stop("trim_predictions_to_safe_dates(): this prediction file's safe dates ",
+           "are keyed on Biol_Region (the old atlas biological regions). Safe ",
+           "dates are now per BCR: rerun 06 and then 07a/07b for this species.",
+           call. = FALSE)
+    }
+    if (is.null(ssd) || !"BCR" %in% names(ssd)) {
       stop("trim_predictions_to_safe_dates(): safe_regions not supplied and ",
-           "preds$sp_safe_dates$Biol_Region is unavailable.", call. = FALSE)
+           "preds$sp_safe_dates$BCR is unavailable.", call. = FALSE)
     }
     if (all(c("start_doy", "end_doy") %in% names(ssd))) {
       has_window   <- !is.na(ssd$start_doy) & !is.na(ssd$end_doy)
-      safe_regions <- ssd$Biol_Region[has_window]
+      safe_regions <- ssd$BCR[has_window]
     } else {
       # Record without window columns: treat every listed region as safe.
-      safe_regions <- ssd$Biol_Region
+      safe_regions <- ssd$BCR
     }
   }
   safe_regions <- unique(as.character(safe_regions))
@@ -230,24 +238,24 @@ trim_predictions_to_safe_dates <- function(preds,
     return(preds)
   }
   
-  # ---- Guard against a Biol_Region label mismatch ----
-  # Grid and safe-date labels both descend from Biol_Regions_ON, so this should
+  # ---- Guard against a BCR label mismatch ----
+  # Grid and safe-date labels both use 06's 2026 BCR codes, so this should
   # never fire; but if NONE of the safe regions match the grid labels, a naive
   # %in% would flag EVERY pixel as no-safe and erase the whole surface. Stop.
-  grid_regions <- unique(c(lookup_obba2$Biol_Region, lookup_obba3$Biol_Region))
+  grid_regions <- unique(c(lookup_obba2$BCR, lookup_obba3$BCR))
   grid_regions <- grid_regions[!is.na(grid_regions)]
   if (length(intersect(safe_regions, grid_regions)) == 0) {
     stop("trim_predictions_to_safe_dates(): none of the species' safe-date ",
-         "regions match the Biol_Region labels on the prediction grid.\n",
+         "regions match the BCR labels on the prediction grid.\n",
          "  safe_regions: ", paste(safe_regions, collapse = ", "), "\n",
          "  grid regions: ", paste(sort(grid_regions), collapse = ", "), "\n",
-         "This is almost certainly a Biol_Region label mismatch; refusing to ",
+         "This is almost certainly a BCR label mismatch; refusing to ",
          "zero the whole surface.", call. = FALSE)
   }
   
   # ---- Per-pixel keep flag for a summary (matched by pixel_id, order-safe) ----
   pixel_keep <- function(pixel_ids, lookup) {
-    region       <- lookup$Biol_Region[match(pixel_ids, lookup$pixel_id)]
+    region       <- lookup$BCR[match(pixel_ids, lookup$pixel_id)]
     keep         <- region %in% safe_regions
     unclassified <- is.na(region)
     if (any(unclassified)) keep[unclassified] <- !trim_unclassified
@@ -274,7 +282,7 @@ trim_predictions_to_safe_dates <- function(preds,
   }
   
   # ---- Per-hex no-safe fraction, from the OBBA2 grid (hex_draws' provenance) ----
-  reg   <- lookup_obba2$Biol_Region
+  reg   <- lookup_obba2$BCR
   nsafe <- !(reg %in% safe_regions)
   nsafe[is.na(reg)] <- isTRUE(trim_unclassified)
   hex_frac <- tapply(nsafe, lookup_obba2$hex_id, function(z) mean(z, na.rm = TRUE))
@@ -3086,11 +3094,11 @@ load_species_surveys <- function(dat_used, all_surveys) {
 
 
 # Survey_Type values, matching the labels finalized in 06_filter_and_finalize
-# _surveys.R. Structured surveys have (approximately) fixed effort; checklist
-# surveys have variable effort and are OBBA3-only. Checklist surveys are present
-# in a species' reconstructed data ONLY when checklists were fit for it, i.e.
-# 07a/07b was run in a checklist mode (PC_ARU_CL or PC_ARU_CL_SS).
-honeycomb_structured_types <- c("Point_Count", "ARU")
+# _surveys.R. Structured surveys have (approximately) fixed effort (BBS stops are
+# 3 min); checklist surveys have variable effort and are OBBA3-only. Checklist
+# surveys are present in a species' reconstructed data ONLY when checklists were
+# fit for it, i.e. 07a/07b was run in a checklist mode (PC_ARU_CL or PC_ARU_CL_SS).
+honeycomb_structured_types <- c("Point_Count", "ARU", "BBS")
 honeycomb_checklist_types  <- c("Breeding Bird Atlas", "Linear transect")
 
 
@@ -3115,7 +3123,7 @@ honeycomb_checklist_types  <- c("Breeding Bird Atlas", "Linear transect")
 # whenever they are present. They appear in sp_surveys only when checklists were
 # fit for the species (checklist modes leave them in dat_used$survey_counts);
 # in other modes there are no checklist rows, so the type filter reduces to
-# Point_Count + ARU. Checklists are OBBA3-only, but both atlas periods are
+# Point_Count + ARU + BBS. Checklists are OBBA3-only, but both atlas periods are
 # normalised together (the caller splits by Atlas afterwards) so the shared
 # Atlas 2 / Atlas 3 circle scale stays comparable.
 #
@@ -3140,7 +3148,7 @@ prepare_honeycomb_surveys <- function(sp_surveys, per_minute = TRUE) {
 
   # Effort-based types drive the honeycomb fill and the black count circles. In
   # non-checklist modes sp_surveys holds no checklist rows, so this reduces to
-  # Point_Count + ARU.
+  # Point_Count + ARU + BBS.
   keep_types <- c(honeycomb_structured_types, honeycomb_checklist_types)
 
   # Any remaining type is a special (targeted single-protocol) survey that the SS

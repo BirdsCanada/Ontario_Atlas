@@ -68,9 +68,9 @@ source(file.path(paths$functions, "model_product_utils.R"))
 # Output folder suffix of the 07a or 07b run to summarise (must match 09):
 #   07a (abundance):              e.g. "PC_ARU_CL_SS"
 #   07b (presence/absence):       e.g. "PC_ARU_CL_SS_PA"
-model_name <- "PC_ARU_CL_SS_PA"
+model_name <- "PC_ARU_CL_SS"
 
-# Zero predictions (pixel summaries and hex draws) in biological regions where
+# Zero predictions (pixel summaries and hex draws) in BCRs where
 # the species has no safe dates, using each prediction file's own sp_safe_dates.
 # Keep the same setting in 08 and 09 so page-3 numbers match the maps.
 TRIM_TO_SAFE_DATES <- TRUE
@@ -82,7 +82,7 @@ ci_level <- 0.90
 
 # Squares-with-detection threshold that defines a "sufficiently observed" BCR.
 # A BCR is sufficient if the species was detected in >= min_sq_det squares in
-# EITHER atlas, counting point-count and ARU detections only (checklist and
+# EITHER atlas, counting point-count, ARU and BBS detections only (checklist and
 # special-survey detections are not counted; see
 # species_detection_availability()). This single threshold governs BOTH:
 #   (1) the province-wide aggregate -- only sufficient BCRs contribute to the
@@ -127,7 +127,7 @@ paired_out_dir       <- file.path(paths$model_output, "change_estimates")
 paired_analysis_path <- file.path(paths$model_output, "paired_summaries",
                                   "paired_summaries.rds")
 
-# NOTE: safe-date trimming below does NOT re-read the Excel. The regions to zero
+# NOTE: safe-date trimming below does NOT re-read the Excel. The BCRs to zero
 # come from each prediction file's own sp_safe_dates (the ORIGINAL, unmodified
 # definitions that 06 built and 07a/07b shipped with the predictions), so 08 has a
 # single source of truth that cannot drift from what the model was fit against.
@@ -171,7 +171,7 @@ all_surveys$BCR <- as.character(all_surveys$BCR)
 # Row order for the output table (province, then BCRs sorted by code); not load-bearing.
 region_order <- c("province", bcr_regions$BCR)
 
-# Pixel -> Biol_Region lookups for safe-date trimming (straight off 06's grids).
+# Pixel -> BCR lookups for safe-date trimming (straight off 06's grids).
 pixel_region_OBBA2 <- grid_region_lookup(dat$grid_OBBA2)
 pixel_region_OBBA3 <- grid_region_lookup(dat$grid_OBBA3)
 
@@ -240,8 +240,8 @@ summarize_species_regions <- function(hex_draws, ci_level, retain_bcrs = NULL,
   list(est = dplyr::bind_cols(ids, res$summary), draws = res$draws)
 }
 
-# Per-BCR (and province) squares with point count or ARU detections for the sufficiency flag.
-species_detection_availability <- function(sp_surveys, survey_types = c("Point_Count","ARU")) {
+# Per-BCR (and province) squares with point count, ARU or BBS detections for the sufficiency flag.
+species_detection_availability <- function(sp_surveys, survey_types = c("Point_Count", "ARU", "BBS")) {
   
   df <- sp_surveys %>%
     dplyr::filter(count > 0, !is.na(BCR),Survey_Type %in% survey_types)

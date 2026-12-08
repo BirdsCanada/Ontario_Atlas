@@ -149,15 +149,21 @@ fit_species_model_auto <- function(species_data){
 # predictions generated at 20 h of effort,
 # mean habitat covariate values (across the species dataset),
 # and for a typical atlasser and square
-# optionally drop habitat variables from the model
+# optionally, drop records with no peak-season observations
 
-# returns list(prediction table, ggplot, model)
+# returns list(prediction table, ggplot, model, species data)
 predict_20h <- function(species_name,
-                        include_habitat = TRUE){
+                        drop_no_peak_obs = FALSE){
   
   # get species data
   species_data <- get_species_data(species_name) %>%
     mutate(bcr.f = droplevels(bcr.f))
+  
+  # drop records with no peak-season observations form the model, if specified
+  if(drop_no_peak_obs){
+    species_data <- species_data %>%
+      filter(!none_in_window)
+  }
   
   # if there is no data for the species, warn and return NULL
   if(is.null(species_data) || nrow(species_data) == 0){
@@ -167,11 +173,6 @@ predict_20h <- function(species_name,
   
   # fit appropriate model for the species
   species_mod <- fit_species_model_auto(species_data)
-  
-  # drop habitat variables from model if specified
-  if(!include_habitat){
-    species_mod <- update(species_mod, . ~ . - ilr1 - ilr2 - ilr3 - ilr4)
-  }
   
   # get terms actually in model (atlas period and/or bcr)
   variable_names <- names(fixef(species_mod)$cond)
@@ -322,7 +323,7 @@ predict_20h <- function(species_name,
     cowplot::theme_cowplot() +
     scale_color_manual(values = atlas_colors,
                        aesthetics = c("color", "fill")) +
-    scale_y_continuous(expand = expansion(mult = c(0, 0.22)),
+    scale_y_continuous(expand = expansion(mult = c(0, 0.24)),
                        labels = scales::percent) +
     labs(y = "Square-level probability of observation (%)",
          x = "BCR",
@@ -338,7 +339,7 @@ predict_20h <- function(species_name,
     theme(strip.text = element_blank(),
           strip.background = element_blank())
   
-  return(list(species_predictions, species_plot, species_mod))
+  return(list(species_predictions, species_plot, species_mod, species_data))
   
 }
 
@@ -346,25 +347,21 @@ predict_20h <- function(species_name,
 
 # saves model and prediction plot
 # returns prediction table (or NULL if species can't be modelled)
-save_species_plot <- function(species_name){
+# optionally, include only records with at least one peak season survey
+save_species_plot <- function(species_name,
+                              drop_no_peak = FALSE){
   
-  # get species data
-  species_data <- get_species_data(species_name)
-  
-  # skip species without data
-  if(is.null(species_data) || nrow(species_data) == 0){
-    message("Skipping ", species_name, ": no usable data after filtering")
-    return(NULL)
-  }
-  
-  # fit model, generate predictions, and plot
-  species_pred_list <- predict_20h(species_name)
+  # get data, fit model, generate predictions, and plot
+  species_pred_list <- predict_20h(species_name, drop_no_peak_obs = drop_no_peak)
   
   # skip and return NULL for species with no predictions
   if(is.null(species_pred_list)){
     message("Skipping ", species_name, ": no predictions")
     return(NULL)
   }
+  
+  # get species data
+  species_data <- species_pred_list[[4]]
   
   # get common name
   common_name <- species_data$common_name[1]

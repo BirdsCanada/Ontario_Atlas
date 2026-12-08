@@ -649,14 +649,14 @@ none_in_window <- in_window_summ %>%
   filter(n_in_window == 0)
 nrow(none_in_window) # ~11,000 records have no observations in the window
 
-# drop atlasser-square-years with no observations in the window
+# Add a variable indicating atlasser-square-years with no observations in the window
 all_data_model_sub <- all_data_model_sub %>%
-  filter(!record_id %in% none_in_window$record_id)
+  mutate(none_in_window = record_id %in% none_in_window$record_id)
 
 # Save the final prepped dataframe and conversion factor ----------------
 
 saveRDS(all_data_model_sub, 
-        file = file.path(prepped_data_dir, "final_PObs_dataset_peak_season.rds"))
+        file = file.path(prepped_data_dir, "final_PObs_dataset.rds"))
 
 # Save the BCR x period-specific mean habitat covariates ------
 

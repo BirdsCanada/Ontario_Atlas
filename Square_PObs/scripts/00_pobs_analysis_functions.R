@@ -14,10 +14,9 @@
 # Get the subset of data for a species --------------
 
 # Filters applied for data subset, in order:
-#   1. drop outliers in total effort hours ( > mean + 4 SD)
-#   2. drop BCRs with 0 detections
-#   3. drop Atlas periods with 0 detections
-#   4. drop BCR-Atlas period combinations with fewer than 2 detections
+#   1. drop BCRs with 0 detections
+#   2. drop Atlas periods with 0 detections
+#   3. drop BCR-Atlas period combinations with fewer than 2 detections
 # Returns NULL (with a warning) if the species is not in the dataset
 get_species_data <- function(species_name, 
                              df = all_data_model_sub) {
@@ -40,8 +39,6 @@ get_species_data <- function(species_name,
   
   # apply data filters
   species_df %>%
-    # drop square-atlasser-year records with outlying total effort hours
-    filter(total_hours_rounded <= (mean(total_hours_rounded) + 4 * sd(total_hours_rounded))) %>%
     # drop BCRs with 0 detections
     group_by(bcr_number) %>%
     filter(sum(detected) > 0) %>%
@@ -347,7 +344,7 @@ predict_20h <- function(species_name,
 
 # saves model and prediction plot
 # returns prediction table (or NULL if species can't be modelled)
-# optionally, include only records with at least one peak season survey
+# optionally, drop records with at least one peak season survey (not dropped by default)
 save_species_plot <- function(species_name,
                               drop_no_peak = FALSE){
   

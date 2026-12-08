@@ -562,7 +562,7 @@ conversion_factor <- mean(final_ratios$ratio)
 # 5) Round Atlas-2 and Atlas-3 effort (if total hours < 1, round up to one, otherwise round to nearest whole number)
 # 6) Convert Atlas-3 effort
 # 7) Log-transform effort
-all_data_model <- all_data_tmp %>%
+all_data_tmp2 <- all_data_tmp %>%
   left_join(prop_ilr, by = c("utm_square", "atlas_period")) %>%
   drop_na(detected, scientific_name, utm_square, collector_number,
           total_hours, survey_year, bcr_number, atlas_period, starts_with("ilr")) %>%
@@ -580,7 +580,19 @@ all_data_model <- all_data_tmp %>%
                                        1,
                                        round(total_hours_corrected, 0)),
          # then take log
-         log_effort_rounded = log(total_hours_rounded))
+         log_effort_rounded = log(total_hours_rounded)) 
+
+# Get record-level mean and SD of total effort
+# One row per record, then take mean and SD
+effort_summ <- all_data_tmp2 %>%
+  distinct(record_id, total_hours_rounded) %>%
+  summarize(mean_hours = mean(total_hours_rounded),
+            sd_hours = sd(total_hours_rounded))
+
+# Then drop outlying total effort hours
+# Record is considered to have outlying total effort hours if > mean + 4 SD
+all_data_model <- all_data_tmp2 %>%
+  filter(total_hours_rounded <= (effort_summ$mean_hours + 4 * effort_summ$sd_hours))
 
 # Filter out regions where species don't breed ---------
 

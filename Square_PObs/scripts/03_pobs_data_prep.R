@@ -627,10 +627,36 @@ print(to_drop, n = 100)
 all_data_model_sub <- all_data_model %>%
   filter(breeds_in_region)
 
+# Add filter for records with no peak-season observations ----------
+
+# Remove atlasser-square-years with no peak season (May 24-July 10) observations
+
+daily_times <- daily_times %>%
+  mutate(new_date = parse_date_time(observation_date, orders = c("ymd", "mdy")),
+         # constructs a date in the format "mdd", e.g. "524" for May 24
+         md = month(new_date) * 100 + day(new_date),
+         in_window = md >= 524 & md <= 710) %>%
+  mutate(record_id = paste(collector_number, utm_square, survey_year))
+
+# summarize how many atlasser-square-years have no survey dates in peak season
+in_window_summ <- daily_times %>%
+  group_by(record_id) %>%
+  summarize(n_in_window = sum(in_window))
+nrow(in_window_summ) # ~43,000 records total
+
+# get record IDs of atlasser-square-year records with no observations in the window
+none_in_window <- in_window_summ %>%
+  filter(n_in_window == 0)
+nrow(none_in_window) # ~11,000 records have no observations in the window
+
+# drop atlasser-square-years with no observations in the window
+all_data_model_sub <- all_data_model_sub %>%
+  filter(!record_id %in% none_in_window$record_id)
+
 # Save the final prepped dataframe and conversion factor ----------------
 
 saveRDS(all_data_model_sub, 
-        file = file.path(prepped_data_dir, "final_PObs_dataset.rds"))
+        file = file.path(prepped_data_dir, "final_PObs_dataset_peak_season.rds"))
 
 # Save the BCR x period-specific mean habitat covariates ------
 

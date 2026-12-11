@@ -562,7 +562,7 @@ conversion_factor <- mean(final_ratios$ratio)
 # 5) Round Atlas-2 and Atlas-3 effort (if total hours < 1, round up to one, otherwise round to nearest whole number)
 # 6) Convert Atlas-3 effort
 # 7) Log-transform effort
-all_data_model <- all_data_tmp %>%
+all_data_tmp2 <- all_data_tmp %>%
   left_join(prop_ilr, by = c("utm_square", "atlas_period")) %>%
   drop_na(detected, scientific_name, utm_square, collector_number,
           total_hours, survey_year, bcr_number, atlas_period, starts_with("ilr")) %>%
@@ -580,7 +580,19 @@ all_data_model <- all_data_tmp %>%
                                        1,
                                        round(total_hours_corrected, 0)),
          # then take log
-         log_effort_rounded = log(total_hours_rounded))
+         log_effort_rounded = log(total_hours_rounded)) 
+
+# Get record-level mean and SD of total effort
+# One row per record, then take mean and SD
+effort_summ <- all_data_tmp2 %>%
+  distinct(record_id, total_hours_rounded) %>%
+  summarize(mean_hours = mean(total_hours_rounded),
+            sd_hours = sd(total_hours_rounded))
+
+# Then drop outlying total effort hours
+# Record is considered to have outlying total effort hours if > mean + 4 SD
+all_data_model <- all_data_tmp2 %>%
+  filter(total_hours_rounded <= (effort_summ$mean_hours + 4 * effort_summ$sd_hours))
 
 # Filter out regions where species don't breed ---------
 
@@ -626,6 +638,32 @@ print(to_drop, n = 100)
 # Drop rows in regions where species doesn't breed
 all_data_model_sub <- all_data_model %>%
   filter(breeds_in_region)
+
+# Add filter for records with no peak-season observations ----------
+
+# Remove atlasser-square-years with no peak season (May 24-July 10) observations
+
+daily_times <- daily_times %>%
+  mutate(new_date = parse_date_time(observation_date, orders = c("ymd", "mdy")),
+         # constructs a date in the format "mdd", e.g. "524" for May 24
+         md = month(new_date) * 100 + day(new_date),
+         in_window = md >= 524 & md <= 710) %>%
+  mutate(record_id = paste(collector_number, utm_square, survey_year))
+
+# summarize how many atlasser-square-years have no survey dates in peak season
+in_window_summ <- daily_times %>%
+  group_by(record_id) %>%
+  summarize(n_in_window = sum(in_window))
+nrow(in_window_summ) # ~43,000 records total
+
+# get record IDs of atlasser-square-year records with no observations in the window
+none_in_window <- in_window_summ %>%
+  filter(n_in_window == 0)
+nrow(none_in_window) # ~11,000 records have no observations in the window
+
+# Add a variable indicating atlasser-square-years with no observations in the window
+all_data_model_sub <- all_data_model_sub %>%
+  mutate(none_in_window = record_id %in% none_in_window$record_id)
 
 # Save the final prepped dataframe and conversion factor ----------------
 

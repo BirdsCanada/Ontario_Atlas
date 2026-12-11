@@ -68,7 +68,7 @@ source(file.path(paths$functions, "model_product_utils.R"))
 # Output folder suffix of the 07a or 07b run to summarise (must match 09):
 #   07a (abundance):              e.g. "PC_ARU_CL_SS"
 #   07b (presence/absence):       e.g. "PC_ARU_CL_SS_PA"
-model_name <- "PC_ARU_CL_SS_PA"
+model_name <- "PC_ARU_CL_SS"
 
 # Zero predictions (pixel summaries and hex draws) in BCRs where
 # the species has no safe dates, using each prediction file's own sp_safe_dates.

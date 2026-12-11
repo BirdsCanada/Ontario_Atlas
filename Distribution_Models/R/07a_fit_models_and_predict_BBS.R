@@ -81,15 +81,13 @@ include_aru_bcr    <- TRUE
 # Additional settings that could be modified
 # ============================================================
 
-rerun_predictions  <- TRUE
+rerun_predictions  <- FALSE
 n_prediction_draws <- 500
 prediction_seed    <- 0
 
 # Optional: restrict to a subset for testing, e.g. c("Redhead", "Ruddy Duck")
 # (NULL = run all).
-species_test <- c("Palm Warbler",             # To check safe date filtering & breeding codes
-                  "Ring-billed Gull",         # To check safe date filtering & breeding codes
-                  "Evening Grosbeak")         # To see if BBS pulls 
+species_test <- NULL
 
 
 # ---- Survey type used for prediction (see choose_prediction_survey()) ----
@@ -100,7 +98,8 @@ species_test <- c("Palm Warbler",             # To check safe date filtering & b
 #    the rule. "Point_Count" forces the default. Names must match Survey_Type
 #    exactly as it appears in all_surveys.
 pred_survey_overrides <- c(
-  # "Great Gray Owl" = "Northern Ontario Owl Survey"
+  "Eastern Whip-poor-will" = "Nightjar Survey Protocol",
+  "Common Nighthawk" = "Nightjar Survey Protocol"
 )
 
 # 2. Data-driven rule, applied when no override applies. A special type is used

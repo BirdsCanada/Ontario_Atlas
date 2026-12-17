@@ -66,7 +66,7 @@ crs_aea_km <- study_area$crs
 # force fresh pulls (e.g. after new records are submitted to NatureCounts), or
 # delete individual files in download_cache_dir to refresh only those.
 
-REFRESH_DOWNLOADS  <- FALSE
+REFRESH_DOWNLOADS  <- TRUE
 
 # Atlas windows used to label surveys OBBA2 / OBBA3 by year (coordinators' file
 # and BBS; match 06).

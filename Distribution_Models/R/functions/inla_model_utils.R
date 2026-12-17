@@ -3552,13 +3552,23 @@ make_shared_footprint_dataset <- function(
   shared_dat
 }
 
-# Fits only point counts and ARUs. The ARU offset (effect_ARU) is included only
-# when ARU rows are present; 07c passes point counts only, so it is omitted.
+# Fits point counts (the 5-min reference protocol), ARUs and BBS stops. Each
+# non-reference protocol gets its own intercept, included only when rows of that
+# type are present:
+#   effect_ARU -> ARU recordings (07c passes none, so it is omitted there)
+#   effect_BBS -> 3-min Breeding Bird Survey stops vs 5-min point counts
 fit_inla_shared_footprint_change <- function(
     sp_dat_shared,
     region_col = "BCR",
     family = c("poisson", "nbinomial"),
-    
+
+    # BBS protocol effect (effect_BBS): contrast of a 3-min BBS stop against a
+    # 5-min point count on the log link. Absorbs the shorter count, roadside
+    # placement and BBS observer pool together. Same prior as in 07a
+    # (fit_PC_ARU / fit_PC_ARU_CL): mean 0, SD = log(5)/2, i.e. ~95% of prior
+    # mass within a factor of ~5 of the point-count reference.
+    bbs_prior_sd = log(5) / 2,
+
     mesh_TOD = NULL,
     fixed_TOD_range = 1.5,                # hours; NOT estimated
     prior_TOD_sigma = c(3, 0.1),
@@ -3611,22 +3621,25 @@ fit_inla_shared_footprint_change <- function(
   # ------------------------------------------------------------
   
   sp_dat_shared <- sp_dat_shared |>
-    dplyr::filter(Survey_Type %in% c("Point_Count", "ARU")) |>
+    dplyr::filter(Survey_Type %in% c("Point_Count", "ARU", "BBS")) |>
     dplyr::mutate(
       count = as.numeric(count),
       Atlas3 = as.numeric(Atlas == "OBBA3"),
       ARU = as.numeric(Survey_Type == "ARU"),
+      BBS = as.numeric(Survey_Type == "BBS"),   # 1 on BBS stops, 0 elsewhere
       Hours_After_Reference = as.numeric(Hours_After_Reference),
       days_midpoint = as.numeric(days_midpoint),
       region_factor = factor(.data[[region_col]])
     )
   
   if (nrow(sp_dat_shared) == 0) {
-    stop("No point-count or ARU surveys remain after filtering.")
+    stop("No point-count, ARU or BBS surveys remain after filtering.")
   }
-  
-  # Fit an ARU offset only when there are ARU data to inform it.
+
+  # Fit an ARU / BBS offset only when there are data of that type to inform it.
   use_aru_effect <- any(sp_dat_shared$ARU == 1)
+  use_bbs_effect <- any(sp_dat_shared$BBS == 1)
+  n_bbs          <- sum(sp_dat_shared$BBS == 1)
   
   # ------------------------------------------------------------
   # 3. Numeric iid index for atlas-square random effect
@@ -3822,7 +3835,22 @@ fit_inla_shared_footprint_change <- function(
     } else {
       ""
     },
-    
+
+    # BBS intercept, only when BBS rows exist. The precision is injected as a
+    # literal so the fitted formula carries no environment dependency.
+    if (use_bbs_effect) {
+      paste0(
+        " + effect_BBS(
+        1,
+        model = 'linear',
+        mean.linear = 0,
+        prec.linear = ", 1 / (bbs_prior_sd^2), "
+      )"
+      )
+    } else {
+      ""
+    },
+
     " + square_effect(
         main = square_id_iid,
         model = 'iid',
@@ -3853,6 +3881,8 @@ fit_inla_shared_footprint_change <- function(
     " + ",
     change_terms,
     if (use_aru_effect) " + ARU * effect_ARU" else "",
+    # BBS is 1 on BBS rows only, so effect_BBS is zero on every other row.
+    if (use_bbs_effect) " + BBS * effect_BBS" else "",
     " + TOD_global",
     " + DOY_global",
     " + square_effect"
@@ -3888,6 +3918,9 @@ fit_inla_shared_footprint_change <- function(
   fit$region_levels   <- region_levels
   fit$square_lookup   <- square_lookup
   fit$use_aru_effect  <- use_aru_effect
+  fit$use_bbs_effect  <- use_bbs_effect   # effect_BBS fitted?
+  fit$n_bbs_obs       <- n_bbs            # BBS rows fitted (0 = no effect_BBS term)
+  fit$bbs_prior_sd    <- bbs_prior_sd     # SD of the effect_BBS prior
   fit$tod_fixed_range <- fixed_TOD_range
   fit$tod_knot_gap    <- TOD_knot_gap
   fit$doy_fixed_range <- fixed_DOY_range

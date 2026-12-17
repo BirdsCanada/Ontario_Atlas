@@ -81,14 +81,36 @@ include_aru_bcr    <- TRUE
 # Additional settings that could be modified
 # ============================================================
 
-rerun_predictions  <- FALSE
+# ---- What to (re)generate for each species ----
+# The two products are decided separately:
+#   species_data_action -> data_used_<model_name>/<species>_1km.rds
+#                          (data records used by the plotting scripts; no model fit)
+#   prediction_action   -> model fit + predictions_<model_name>/<species>_1km.rds
+#                          + the entry in model_summaries.rds
+# Each takes one of:
+#   "none"    - never write this product
+#   "missing" - write it only for species that don't already have the file
+#   "all"     - write it for every species, overwriting existing files
+#
+# Examples:
+#   Species data only (e.g. predictions came from a colleague):
+#     species_data_action <- "missing";  prediction_action <- "none"
+#   Normal run (fill in whatever is missing):
+#     species_data_action <- "missing";  prediction_action <- "missing"
+#   Refit everything from scratch (old rerun_predictions = TRUE):
+#     species_data_action <- "all";      prediction_action <- "all"
+species_data_action <- "missing"
+prediction_action   <- "missing"
+
+stopifnot(species_data_action %in% c("none", "missing", "all"),
+          prediction_action   %in% c("none", "missing", "all"))
+
 n_prediction_draws <- 500
 prediction_seed    <- 0
 
 # Optional: restrict to a subset for testing, e.g. c("Redhead", "Ruddy Duck")
 # (NULL = run all).
 species_test <- NULL
-
 
 # ---- Survey type used for prediction (see choose_prediction_survey()) ----
 # Only matters in modes with special surveys (fit_PC_ARU_CL with
@@ -341,13 +363,21 @@ for (i in seq_len(nrow(species_all))) {
           " (species_id = ", sp_code, ")\n====================")
   
   pred_path <- file.path(pred_dir, paste0(sp_file, "_1km.rds"))
+  dat_path  <- file.path(data_used_dir, paste0(sp_file, "_1km.rds"))
   
-  if (file.exists(pred_path) && !rerun_predictions) {
-    message("Predictions already exist for ", sp_name, "; skipping model fit.")
+  # Decide what to produce for this species (see species_data_action and
+  # prediction_action at the top of the script).
+  make_species_data <- species_data_action == "all" ||
+    (species_data_action == "missing" && !file.exists(dat_path))
+  make_predictions  <- prediction_action == "all" ||
+    (prediction_action == "missing" && !file.exists(pred_path))
+  
+  if (!make_species_data && !make_predictions) {
+    message("Nothing to do for ", sp_name,
+            " (species data and predictions already exist or are switched off).")
     next
   }
   
-  dat_path <- file.path(data_used_dir, paste0(sp_file, "_1km.rds"))
   sp_path  <- sp_data_path(species_dir, sp_name)
   
   if (!file.exists(sp_path)) {
@@ -470,28 +500,38 @@ for (i in seq_len(nrow(species_all))) {
   
   # (Counts in no-safe-date regions are zeroed upstream in 06.)
   
-  # ---- 6.4 Save data record for every species ----
-  save_atomic(
-    list(
-      sp_english    = sp_name,
-      sp_code       = sp_code,
-      is_modelable  = is_modelable,
-      qualifying_atlases    = qualifying_atlases,      # atlases with >= min squares
-      min_squares_per_atlas = MIN_SQUARES_PER_ATLAS,
-      sp_safe_dates = sp_safe_dates,
-      pred_doy      = pred_doy,
-      survey_counts = sp_dat %>% st_drop_geometry() %>% select(survey_id, count, site_id),
-      sp_det_summary = sp_det_summary,
-      sp_special_summary = sp_special_summary,
-      special_report = special_report,     # per-type n_det_squares / threshold / kept
-      error_family  = error_family,
-      response_scale = response_scale      # read by 09 for honeycomb-only species
-    ),
-    dat_path
-  )
+  # ---- 6.4 Save data record (when make_species_data) ----
+  if (make_species_data) {
+    save_atomic(
+      list(
+        sp_english    = sp_name,
+        sp_code       = sp_code,
+        is_modelable  = is_modelable,
+        qualifying_atlases    = qualifying_atlases,      # atlases with >= min squares
+        min_squares_per_atlas = MIN_SQUARES_PER_ATLAS,
+        sp_safe_dates = sp_safe_dates,
+        pred_doy      = pred_doy,
+        survey_counts = sp_dat %>% st_drop_geometry() %>% select(survey_id, count, site_id),
+        sp_det_summary = sp_det_summary,
+        sp_special_summary = sp_special_summary,
+        special_report = special_report,     # per-type n_det_squares / threshold / kept
+        error_family  = error_family,
+        response_scale = response_scale      # read by 09 for honeycomb-only species
+      ),
+      dat_path
+    )
+    message("Species data saved for ", sp_name, ".")
+  }
   
   if (!is_modelable) {
-    message("Honeycomb data saved for ", sp_name, "; not enough data to fit a model.")
+    message("Not enough data to fit a model for ", sp_name, ".")
+    next
+  }
+  
+  # Stop here when only the species data were wanted for this species.
+  if (!make_predictions) {
+    message("Skipping model fit and predictions for ", sp_name,
+            " (prediction_action = \"", prediction_action, "\").")
     next
   }
   
